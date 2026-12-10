@@ -37,7 +37,7 @@ python tools/cli.py check-output out/main-01.png --platform amazon           # �
 ### 方式二：装成技能
 
 ```bash
-git clone https://github.com/ADC1920/Ecom-Prompt-Studio.git
+git clone https://github.com/QIUZHI27/Ecom-Prompt-Studio.git
 
 # 单一技能，整目录拷过去即可
 cp -r Ecom-Prompt-Studio/skills/* ~/.agents/skills/     # ZCode
@@ -47,7 +47,7 @@ cp -r Ecom-Prompt-Studio/skills/* ~/.claude/skills/     # Claude Code
 也可以用安装器直接装（`skills/<name>/SKILL.md` 布局符合 vercel-labs/skills 的扫描规则）：
 
 ```bash
-npx skills add ADC1920/Ecom-Prompt-Studio --all
+npx skills add QIUZHI27/Ecom-Prompt-Studio --all
 ```
 
 重开会话后技能自动生效，直接用自然语言触发，不需要提「SOP」：

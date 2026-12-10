@@ -37,7 +37,7 @@ No Python, no agent needed. Browse [`skills/ecom-prompt-sop/references/_atoms/`]
 ### Option 2: install as skills
 
 ```bash
-git clone https://github.com/ADC1920/Ecom-Prompt-Studio.git
+git clone https://github.com/QIUZHI27/Ecom-Prompt-Studio.git
 
 # Single skill: copy the whole directory
 cp -r Ecom-Prompt-Studio/skills/* ~/.agents/skills/     # ZCode
@@ -47,7 +47,7 @@ cp -r Ecom-Prompt-Studio/skills/* ~/.claude/skills/     # Claude Code
 Or use the installer — the `skills/<name>/SKILL.md` layout matches what vercel-labs/skills scans:
 
 ```bash
-npx skills add ADC1920/Ecom-Prompt-Studio --all
+npx skills add QIUZHI27/Ecom-Prompt-Studio --all
 ```
 
 Skills trigger on natural language after a session restart — no need to say "SOP":
