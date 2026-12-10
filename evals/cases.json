@@ -318,8 +318,8 @@
       "input": "give me a main image prompt set for this hoodie",
       "expect": {
         "skill": "ecom-prompt-sop",
-        "atom": "",
-        "path": "director"
+        "atom": "a19",
+        "path": "atom"
       }
     },
     {

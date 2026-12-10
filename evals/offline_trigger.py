@@ -247,11 +247,19 @@ CATEGORY_HINTS = ["服饰", "卫衣", "T恤", "鞋", "包", "3C", "数码", "耳
                   "杯", "壶", "檀木", "手串", "线香", "礼盒"]
 # 英文商品词 → 中文品类词。索引只有中文，英文用例靠这张表落到同一批原子。
 # 这里不新增判据，只是把 SKILL.md description 已声明的 English keywords 落成可算形式。
+#
+# 译文必须是索引里真实存在的词：a19「服饰类主图与详情页生图 SOP」的触发词是
+# 服饰/鞋靴/配饰/衣服，没有细到下位的「卫衣」。hoodie 译成「卫衣」会打 0 分，
+# 而 sweater/shirt/dress 译成「服饰」都能命中——同属服饰却只有它落到空处。
+# 同理 bottle/shoes/tea 原来译成单字「杯/鞋/茶」，而 score_atom 的触发词匹配
+# 要求长度 ≥ 2，单字必然打 0 分；改成索引里实有的两字词才真正可用。
+# tea 归到「咖啡」是因为咖啡茶饮同属美食篇（a23），比单字「茶」能落地。
+# 下面 selftest 有一条断言逐项复算，任何译文打 0 分都会报错。
 EN_PRODUCT = {
-    "thermos": "保温杯", "bottle": "杯", "hoodie": "卫衣", "sweater": "服饰",
-    "shirt": "服饰", "dress": "服饰", "shoes": "鞋", "bag": "包",
+    "thermos": "保温杯", "bottle": "保温杯", "hoodie": "服饰", "sweater": "服饰",
+    "shirt": "服饰", "dress": "服饰", "shoes": "服饰", "bag": "包包",
     "lipstick": "口红", "makeup": "美妆", "cosmetic": "美妆", "perfume": "香水",
-    "snack": "零食", "coffee": "咖啡", "tea": "茶", "headphone": "耳机",
+    "snack": "零食", "coffee": "咖啡", "tea": "咖啡", "headphone": "耳机",
     "earphone": "耳机", "speaker": "音箱", "chair": "家具", "desk": "家具",
 }
 EN_OFFTOPIC = ["python script", "batch rename", "scrape", "email", "poem", "weather"]
@@ -368,6 +376,14 @@ def selftest():
         got = predict(fake, atoms, descriptions)
         if got["skill"] == "none":
             fails.append(f"电商请求「{probe}」被判 none（判据过严）")
+
+    # 4b) 英文词表的每个译文都必须在索引里有非零命中。
+    #     曾出现 hoodie 译成「卫衣」，但 a19 的触发词只有服饰/鞋靴/配饰/衣服，
+    #     译文落不到任何原子，那条英文用例靠兜底分支恰好蒙对，掩盖了词表与索引脱节。
+    for en, zh in EN_PRODUCT.items():
+        scored = [score_atom(a, zh)[0] for a in atoms]
+        if not scored or max(scored) <= 0:
+            fails.append(f"EN_PRODUCT[{en!r}]={zh!r} 在索引里打 0 分（译文与索引脱节）")
 
     # 5) path 分流必须真的在分：裸需求→director，有品类→atom。
     #    合并后 skill 恒为 ecom-prompt-sop，若 path 恒定不变，分流判据就等于没了。

@@ -68,7 +68,7 @@
 | # | 输入 | 预期路由 |
 |---|---|---|
 | 31 | generate main image prompts for this thermos | ecom-prompt-sop → `_atoms/a21.json`（百货杯壶，英文品类词命中） |
-| 32 | give me a main image prompt set for this hoodie | ecom-prompt-sop · 导演流程 `directors/main-image.md`（裸主图，无品类专项线索） |
+| 32 | give me a main image prompt set for this hoodie | ecom-prompt-sop → `_atoms/a19.json`（连帽衫属服饰鞋靴，英文品类词命中） |
 | 33 | detail-page prompts for this lipstick | ecom-prompt-sop → `_atoms/a22.json`（美妆日化） |
 | 34 | write a Python script to batch rename files | 不触发（英文工程请求，不该命中任何技能） |
 
