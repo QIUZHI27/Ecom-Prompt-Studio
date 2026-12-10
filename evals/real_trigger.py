@@ -48,13 +48,23 @@ def build_prompt(case):
 
 
 def parse_reply(text):
-    """从回答里找技能名与原子编号。真实引擎输出是自由文本，只做宽松提取。"""
+    """从回答里找技能名、执行路径与原子编号。真实引擎输出是自由文本，只做宽松提取。"""
     skills = set()
-    for name in ("ecom-prompt-sop", "ecom-main-image-prompts", "ecom-detail-page-prompts"):
+    for name in ("ecom-prompt-sop",):
         if name in text:
             skills.add(name)
     atoms = set(re.findall(r"\ba(\d{2})\b", text, re.I))
-    return {"skills": sorted(skills), "atoms": ["a" + a.zfill(2) for a in sorted(atoms)]}
+    # 合并后裸需求与细分场景都命中同一技能，靠导演流程文件名区分路径。
+    directors = set()
+    if "main-image.md" in text or "directors/main-image" in text:
+        directors.add("main-image")
+    if "detail-page.md" in text or "directors/detail-page" in text:
+        directors.add("detail-page")
+    return {
+        "skills": sorted(skills),
+        "atoms": ["a" + a.zfill(2) for a in sorted(atoms)],
+        "directors": sorted(directors),
+    }
 
 
 def judge(case, reply):
@@ -70,6 +80,11 @@ def judge(case, reply):
     want_atom = expect.get("atom")
     if want_atom and want_atom not in got["atoms"]:
         problems.append(f"未出现预期原子 {want_atom}（实际 {got['atoms'] or '无'}）")
+
+    # 导演路径：期望 director 时必须出现任一导演流程文件；
+    # 期望 atom 时不得只给导演流程而不给原子（原子由上面的断言单独把关）。
+    if expect.get("path") == "director" and not got["directors"]:
+        problems.append(f"未出现导演流程文件（实际 {got['directors'] or '无'}）")
 
     return (not problems), problems, got
 
@@ -164,10 +179,21 @@ def selftest():
     if not ok:
         fails.append(f"应命中却判失败：{problems}")
 
-    ok, problems, _ = judge({"expect": {"skill": "ecom-main-image-prompts"}},
+    ok, problems, _ = judge({"expect": {"skill": "ecom-prompt-sop", "atom": "a21"}},
                             "走 ecom-prompt-sop 的 a03")
     if ok:
-        fails.append("技能不匹配应判失败")
+        fails.append("原子不匹配应判失败")
+
+    # 导演路径判据：合并后裸需求与细分场景技能名相同，只能靠流程文件区分
+    ok, problems, _ = judge({"expect": {"skill": "ecom-prompt-sop", "path": "director"}},
+                            "用 ecom-prompt-sop 的 references/directors/main-image.md")
+    if not ok:
+        fails.append(f"导演路径应命中却判失败：{problems}")
+
+    ok, _, _ = judge({"expect": {"skill": "ecom-prompt-sop", "path": "director"}},
+                     "走 ecom-prompt-sop 的 a21")
+    if ok:
+        fails.append("只给原子、没给导演流程时，path=director 应判失败")
 
     ok, _, _ = judge({"expect": {"atom": "a21"}}, "用 a3 做")
     if ok:

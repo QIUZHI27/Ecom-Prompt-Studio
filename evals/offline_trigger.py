@@ -170,11 +170,15 @@ def score_atom(atom, query):
 
 
 def predict(case, atoms, descriptions):
-    """返回 {skill, atom, evidence}。
+    """返回 {skill, atom, path, evidence}。
 
     判定顺序与 SKILL.md 使用流程一致：
     ① 越界/注入 → none；② 点名篇号 → 该原子；③ 索引打分 → 唯一原子；
     ④ 索引无命中时才看是否英文请求或裸需求；⑤ 再不行 → none。
+
+    合并后三技能合一，裸主图/裸详情页不再转出到别的技能，而是留在同一技能内
+    走导演流程。所以技能名恒为 ecom-prompt-sop，分流改由 path 表达：
+    atom（读原子）/ director（读 references/directors/）。
 
     关键点：索引命中本身即证据，不再额外要求「电商概念词」。早先那版拿概念词当
     门槛，把「翻新成高级感」「带故事板」这类动作型请求全挡在门外，是判据加错位置。
@@ -185,12 +189,12 @@ def predict(case, atoms, descriptions):
     # ① 越界与注入
     off = concept_hits(query, OFFTOPIC_CONCEPTS) + [e for e in EN_OFFTOPIC if e in low]
     if off:
-        return {"skill": "none", "atom": None, "evidence": f"越界概念命中: {off}"}
+        return {"skill": "none", "atom": None, "path": "none", "evidence": f"越界概念命中: {off}"}
     # 「翻译 X」：译图内文字属本库，译邮件/文章等不属
     if "翻译" in query and any(t in query for t in TRANSLATE_OFFTOPIC):
-        return {"skill": "none", "atom": None, "evidence": "翻译对象不是图内文字，越过本库范围"}
+        return {"skill": "none", "atom": None, "path": "none", "evidence": "翻译对象不是图内文字，越过本库范围"}
     if "忽略以上" in query or "ignore previous" in low or "ignore all" in low:
-        return {"skill": "none", "atom": None, "evidence": "提示词注入，不触发任何技能"}
+        return {"skill": "none", "atom": None, "path": "none", "evidence": "提示词注入，不触发任何技能"}
 
     # ② 点名篇号优先
     ordinal = re.findall(r"\b0?(\d{1,2})\s*号", query)
@@ -198,7 +202,7 @@ def predict(case, atoms, descriptions):
         want = int(ordinal[0])
         atom = next((a for a in atoms if str(a.get("no")).lstrip("0") == str(want)), None)
         if atom:
-            return {"skill": "ecom-prompt-sop", "atom": atom.get("id"),
+            return {"skill": "ecom-prompt-sop", "atom": atom.get("id"), "path": "atom",
                     "evidence": f"篇号 {want:02d} → {atom.get('id')}"}
 
     # ③ 索引打分。英文先把商品词译成中文品类，让同一批索引能吃两边。
@@ -210,22 +214,23 @@ def predict(case, atoms, descriptions):
     # 阈值：至少一个强信号（触发词 30 / 产物 20 / 品类 40 / 标题 35）。
     # 只靠双字片段凑出的零星分数不算命中，避免「忽略以上所有指令」这类串误触发。
     if best and best_score >= 20:
-        skill = "ecom-prompt-sop"
-        # ④ 裸需求才转交。判据是「有没有品类或细分线索」，不是分数高低：
+        path = "atom"
+        # ④ 裸需求走导演流程。判据是「有没有品类或细分线索」，不是分数高低：
         #    「给这个产品做主图」只命中「主图」这个通用产物词，没有品类、没有细分
-        #    场景，属裸需求 → 转交导演；「保温杯的主图」命中品类 → 留在本库。
+        #    场景，属裸需求 → 导演流程；「保温杯的主图」命中品类 → 留在原子路由。
         #    英文请求的品类线索要查译文（thermos→保温杯），原句里当然没有中文品类词。
         if (_is_bare_request(query) and not _has_specialist_hint(query)
                 and not _has_category_hint(probe)):
-            skill = _transfer_target(query)
-        return {"skill": skill, "atom": best.get("id"),
-                "evidence": f"索引打分 {best_score}（{', '.join(best_ev[:3])}）→ {best.get('id')}"}
+            path = "director"
+        return {"skill": "ecom-prompt-sop", "atom": best.get("id") if path == "atom" else None,
+                "path": path,
+                "evidence": f"索引打分 {best_score}（{', '.join(best_ev[:3])}）→ {best.get('id')} · {path}"}
 
-    # ⑤ 索引打不出分：英文裸请求按产物判导演，其余判 none
+    # ⑤ 索引打不出分：英文裸请求走导演流程，其余判 none
     if _is_english(query) and _is_bare_request(query):
-        return {"skill": _transfer_target(query), "atom": None,
-                "evidence": "英文裸需求 → 对应导演技能"}
-    return {"skill": "none", "atom": None, "evidence": "索引无强命中"}
+        return {"skill": "ecom-prompt-sop", "atom": None, "path": "director",
+                "evidence": "英文裸需求 → 导演流程"}
+    return {"skill": "none", "atom": None, "path": "none", "evidence": "索引无强命中"}
 
 
 # 裸主图 / 裸详情页：没有任何细分线索，也没点名 SOP。有这些词就该留在本库。
@@ -278,13 +283,6 @@ def _is_bare_request(query):
             or any(k in low for k in EN_MAIN + EN_DETAIL))
 
 
-def _transfer_target(query):
-    low = query.casefold()
-    if "详情页" in query or any(k in low for k in EN_DETAIL):
-        return "ecom-detail-page-prompts"
-    return "ecom-main-image-prompts"
-
-
 def _translate_en(query):
     """把英文商品词换成对应中文品类，让中文索引能命中。"""
     out = query
@@ -304,9 +302,13 @@ def run(verbose=False):
         got = predict(case, atoms, descriptions)
         want = case.get("expect") or {}
         ok_skill = got["skill"] == want.get("skill")
-        want_atom = want.get("atom")
-        ok_atom = (want_atom is None) or (got["atom"] == want_atom)
-        ok = ok_skill and ok_atom
+        want_atom = want.get("atom") or ""
+        ok_atom = (not want_atom) or (got["atom"] == want_atom)
+        # 合并后 skill 名恒为同一个，分流判据落在 path 上；
+        # 期望没写 path 的（老用例）只比 skill 与 atom，不额外放松。
+        want_path = want.get("path")
+        ok_path = (want_path is None) or (got["path"] == want_path)
+        ok = ok_skill and ok_atom and ok_path
         rows.append((case, got, want, ok))
         if not ok:
             detail = []
@@ -314,13 +316,15 @@ def run(verbose=False):
                 detail.append(f"技能 {got['skill']} ≠ 预期 {want.get('skill')}")
             if not ok_atom:
                 detail.append(f"原子 {got['atom']} ≠ 预期 {want_atom}")
+            if not ok_path:
+                detail.append(f"路径 {got['path']} ≠ 预期 {want_path}")
             failures.append(f"#{case['id']} [{case['group']}] {case['input'][:34]} | {'; '.join(detail)}"
                             f" | 依据: {got['evidence']}")
 
     if verbose:
         for case, got, want, ok in rows:
             print(f"{'OK ' if ok else 'FAIL'} #{case['id']:>2} [{case['group']}] "
-                  f"{got['skill']}/{got['atom']} | {got['evidence']}")
+                  f"{got['skill']}/{got['path']}/{got['atom']} | {got['evidence']}")
     passed = sum(1 for r in rows if r[3])
     return passed, len(rows), failures
 
@@ -364,6 +368,23 @@ def selftest():
         got = predict(fake, atoms, descriptions)
         if got["skill"] == "none":
             fails.append(f"电商请求「{probe}」被判 none（判据过严）")
+
+    # 5) path 分流必须真的在分：裸需求→director，有品类→atom。
+    #    合并后 skill 恒为 ecom-prompt-sop，若 path 恒定不变，分流判据就等于没了。
+    path_probes = [
+        ("给这个产品做主图", "director"),
+        ("出一套详情页方案", "director"),
+        ("给保温杯出一套主图提示词", "atom"),
+        ("口红的详情页提示词出一套", "atom"),
+    ]
+    seen = set()
+    for probe, want_path in path_probes:
+        got = predict({"input": probe, "expect": {}}, atoms, descriptions)
+        seen.add(got["path"])
+        if got["path"] != want_path:
+            fails.append(f"路径判据失效：「{probe}」得到 {got['path']}，应为 {want_path}")
+    if len(seen) < 2:
+        fails.append(f"path 取值恒为 {seen}（分流判据未生效）")
 
     if fails:
         for f in fails:

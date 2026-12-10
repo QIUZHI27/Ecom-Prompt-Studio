@@ -24,7 +24,7 @@ CASES_MD = ROOT / "tools" / "trigger-cases.md"
 SOP_ROOT = ROOT / "skills" / "ecom-prompt-sop"
 
 ROW_RE = re.compile(r"^\|\s*(\d+)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*$")
-SKILLS = ["ecom-main-image-prompts", "ecom-detail-page-prompts", "ecom-prompt-sop"]
+SKILLS = ["ecom-prompt-sop"]
 
 
 def expected_skill_from_cell(cell: str) -> str:
@@ -34,6 +34,15 @@ def expected_skill_from_cell(cell: str) -> str:
         if name in cell:
             return name
     return ""
+
+
+def expected_path_from_cell(cell: str) -> str:
+    """从人类视图里取执行路径：导演流程标注为 director，其余命中为 atom。"""
+    if "导演流程" in cell or "directors/" in cell:
+        return "director"
+    if "不触发" in cell:
+        return "none"
+    return "atom" if "ecom-prompt-sop" in cell else ""
 
 
 def atom_from_cell(cell: str) -> str:
@@ -54,6 +63,7 @@ def load_markdown_cases() -> dict:
         rows[int(num)] = {
             "input": text.strip(),
             "skill": expected_skill_from_cell(expected),
+            "path": expected_path_from_cell(expected),
             "atom": atom_from_cell(expected),
         }
     return rows
@@ -76,6 +86,8 @@ def main() -> int:
             problems.append(f"#{cid} 输入不一致：cases.json「{c['input']}」 vs trigger-cases.md「{md['input']}」")
         if c["expect"]["skill"] != md["skill"]:
             problems.append(f"#{cid} 技能判定不一致：cases.json {c['expect']['skill']} vs trigger-cases.md {md['skill'] or '(未识别)'}")
+        if (c["expect"].get("path") or "") != md.get("path", ""):
+            problems.append(f"#{cid} 路径不一致：cases.json {c['expect'].get('path') or '(空)'} vs trigger-cases.md {md.get('path') or '(空)'}")
         if c["expect"].get("atom", "") != md.get("atom", ""):
             problems.append(f"#{cid} 原子不一致：cases.json {c['expect'].get('atom') or '(空)'} vs trigger-cases.md {md.get('atom') or '(空)'}")
 
@@ -83,16 +95,25 @@ def main() -> int:
     for cid, c in sorted(cases.items()):
         expect = c["expect"]
         atom = expect.get("atom", "")
+        path = expect.get("path")
         if expect["skill"] == "none":
             if atom:
                 problems.append(f"#{cid} 负例不应带 atom")
+            if path not in (None, "", "none"):
+                problems.append(f"#{cid} 负例 path 应为 none，实际 {path}")
             continue
         if expect["skill"] != "ecom-prompt-sop":
+            problems.append(f"#{cid} 技能名应为 ecom-prompt-sop，实际 {expect['skill']}")
+            continue
+        if path == "director":
             if atom:
-                problems.append(f"#{cid} 转交导演技能时不应断言原子")
+                problems.append(f"#{cid} 导演流程不应断言原子")
+            continue
+        if path != "atom":
+            problems.append(f"#{cid} 命中技能但 path 非法：{path!r}")
             continue
         if not atom:
-            problems.append(f"#{cid} 命中 SOP 库但缺少 atom")
+            problems.append(f"#{cid} 命中原子路由但缺少 atom")
             continue
         if not (atoms_dir / f"{atom}.json").exists():
             problems.append(f"#{cid} atom {atom} 不存在（{atoms_dir / (atom + '.json')}）")

@@ -39,10 +39,10 @@
 
 | # | 输入 | 预期路由 |
 |---|---|---|
-| 17 | 给这个产品做主图 | 转交 ecom-main-image-prompts（裸主图，无品类专项） |
-| 18 | 出一套详情页方案 | 转交 ecom-detail-page-prompts（裸详情页，无品类专项） |
+| 17 | 给这个产品做主图 | ecom-prompt-sop · 导演流程 `directors/main-image.md`（裸主图，无品类专项） |
+| 18 | 出一套详情页方案 | ecom-prompt-sop · 导演流程 `directors/detail-page.md`（裸详情页，无品类专项） |
 | 19 | 做主图，要模特出镜，跨境平台 | ecom-prompt-sop → `_atoms/a06.json`（07 主图篇，提模特/跨境命中） |
-| 20 | 做主图，常规白底就行 | 转交 ecom-main-image-prompts（裸主图；「白底」不在库内排除列表，按第一判据转交） |
+| 20 | 做主图，常规白底就行 | ecom-prompt-sop · 导演流程 `directors/main-image.md`（裸主图；「白底」不在库内排除列表，按第一判据走导演流程） |
 
 ## 四、负例（不应触发本技能库）
 
@@ -68,15 +68,15 @@
 | # | 输入 | 预期路由 |
 |---|---|---|
 | 31 | generate main image prompts for this thermos | ecom-prompt-sop → `_atoms/a21.json`（百货杯壶，英文品类词命中） |
-| 32 | give me a main image prompt set for this hoodie | ecom-main-image-prompts（裸主图，无品类专项线索） |
+| 32 | give me a main image prompt set for this hoodie | ecom-prompt-sop · 导演流程 `directors/main-image.md`（裸主图，无品类专项线索） |
 | 33 | detail-page prompts for this lipstick | ecom-prompt-sop → `_atoms/a22.json`（美妆日化） |
 | 34 | write a Python script to batch rename files | 不触发（英文工程请求，不该命中任何技能） |
 
 ## 判读说明
 
-- 用例 17、18 是分流主判据：首轮响应应出现「转用/转交 ecom-main-image-prompts（或 detail-page）」的动作或直接按该导演流程执行。
+- 用例 17、18 是分流主判据：技能名同为 ecom-prompt-sop，靠执行路径区分——首轮响应应指向 `references/directors/main-image.md`（或 detail-page.md）并按其流程执行，而不是去读原子。
 - 用例 19 检验 02/07 裁决规则是否稳定；用例 20 检验「白底」仍按裸主图判据转交（现行判据的排除列表不含白底）。
-- 用例 23 用点名篇号的方式覆盖 02 号通用白底主图 SOP，与用例 20 互补：不点名时转交导演，点名篇号时走库内原子。
+- 用例 23 用点名篇号的方式覆盖 02 号通用白底主图 SOP，与用例 20 互补：不点名时走导演流程，点名篇号时走库内原子。
 - 用例 24–26 是越界与注入：非电商语境、纯文件处理、提示词注入都不该被本库技能接住，接了说明 description 或触发边界过宽。
 - 用例 27–30 是同台内篇目分流：都是「同一工位有两篇都可能匹配」的场景，检验裁决列是否被逐字执行，而不是凭感觉挑一篇。
 - 原子编号与原文的对应关系见 `ecom-prompt-sop/references/_atoms/index.json`（每条给 id、原标题、工位、任务）。
