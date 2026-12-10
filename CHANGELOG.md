@@ -2,6 +2,28 @@
 
 本文件记录对外可见的形态变更。内部细节见 git log。
 
+## 3.0.0 — 2026-12-10
+
+三个技能合并为一个。原 `ecom-prompt-sop` + `ecom-main-image-prompts` + `ecom-detail-page-prompts` 三处安装单元，现只有 `ecom-prompt-sop` 一个；两个导演技能的正文原样搬进 `references/directors/`，规则一条未删。
+
+**为什么要合并**：三个技能之间有转交判据，装一个就会指向不存在的目标——要么三个都装、要么都不装，这个约束一直在给安装制造坑。合并后一个目录即完整能力。
+
+**为什么不是简单拼接**：三个 SKILL.md 正文合计 674 行 / 26,152 字符，而 `lint_skills.py` 的硬上限是 500 行 / 20,000 字符，直拼必被 CI 拦下。所以主 SKILL.md 退化成路由层（249 行 / 10,021 字符），导演流程下沉为 `references/` 正文按需加载。
+
+### 变更
+
+- **技能合并**：`skills/` 下只剩 `ecom-prompt-sop/`。新增 `references/directors/`：`main-image.md`（188 行）、`detail-page.md`（235 行）、`platform-rules.md`、两份按用途拆的工具适配（`tool-adaptation-main-image.md` / `-detail-page.md`，因原两份有 95 行实质差异，未强行合并）、`tools/`（五个模型写法文件，原两处逐字节相同，保留一份）。
+- **路由改双路径**：`SKILL.md` 新增「两条执行路径」一节；使用流程第 3 步从「转交别的技能」改为「走本技能内置导演流程」。分流判据本身不变——有品类/动作/细分场景线索走原子路由，裸需求走导演流程。
+- **评测断言加 `path` 维度**：用例期望从 `{skill, atom}` 变为 `{skill, atom, path}`。这是因为合并后裸需求与细分场景命中同一个技能名，只断言技能名会让分流判据变成恒真。`offline_trigger.py`、`assert_route.js`、`real_trigger.py`、`check_cases.py` 同步改；`tools/trigger-cases.md` 的人类视图跟着改，跨文件一致性校验会盯住两边是否漂移。
+- **`lint_skills.py` 单技能化**：`SKILLS` 从三个减为一个；原先靠「两份 `references/tools/` 逐字节相等」防漂移的断言，改为断言这份唯一副本文件齐全且两条导演流程都指向它。新增导演文件引用校验，并对「某文件已被移除」这类历史说明做行级排除——否则那些文件名会被误判成死引用。
+- **打包白名单**：去掉两个技能目录，`REQUIRED_IN_ZIP` 增加四个导演文件。实测包体 84 文件（原 91），`--verify` 会解压实跑 lint、atomize 与六脚本自检。
+- **README 中英双版**：三技能表换成「一个技能，两条路径」；安装说明从「三个要一起装」改为「整个目录拷过去即可」；目录树同步。
+
+### 兼容性
+
+- 已安装 `ecom-main-image-prompts` / `ecom-detail-page-prompts` 的环境，升级后应删掉这两个目录，否则同一能力有两个入口、触发判据互相打架。
+- 技能名 `ecom-prompt-sop` 与 SKILL.md 的 `name` 字段未变，安装标识稳定。
+
 ## 2.3.0 — 2026-11-22
 
 按 GitHub 同类项目补三项工程能力。内容库本身没动，补的是「可追溯、可验证、有格式契约」。
