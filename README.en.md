@@ -39,7 +39,7 @@ No Python, no agent needed. Browse [`skills/ecom-prompt-sop/references/_atoms/`]
 ```bash
 git clone https://github.com/ADC1920/Ecom-Prompt-Studio.git
 
-# Install all three: they hand off to each other, so a missing one breaks the routing
+# Single skill: copy the whole directory
 cp -r Ecom-Prompt-Studio/skills/* ~/.agents/skills/     # ZCode
 cp -r Ecom-Prompt-Studio/skills/* ~/.claude/skills/     # Claude Code
 ```
@@ -74,15 +74,16 @@ python tools/cli.py check-output out/main-01.png --platform amazon # platform ma
 
 When only the skill directories are copied without `tools/`, the scripts mentioned in SKILL.md can be done by hand against the checklists given there — every reference site states the fallback.
 
-## Three skills
+## One skill, two paths
 
-| Skill | Takes |
-|---|---|
-| `ecom-prompt-sop` | Five-studio SOP atom library: main image, detail page, SKU batch, model & video, reverse engineering — plus category-specific rules and the criteria rule set |
-| `ecom-main-image-prompts` | Main-image director: takes bare main-image requests with no category cue, plans the whole set along the buyer decision path |
-| `ecom-detail-page-prompts` | Detail-page director: takes bare detail-page requests, plans page structure and per-page prompts by category |
+`ecom-prompt-sop` is the single skill. It routes each request to one of two execution paths:
 
-The only routing rule: **category, action, or scenario cue present → SOP atom library; bare main image or bare detail page → hand off to the director skill.** This rule lives in `skills/ecom-prompt-sop/SKILL.md` and the eval suite watches it. The three skills hand off to each other, so install all three or none.
+| Path | Takes | Reads |
+|---|---|---|
+| Atom routing | Category, action, or sub-scenario cue present: category specials, reverse engineering, SKU batch, image-text translation, buyer shows, scene shots, model swaps, video | `references/_atoms/aNN.json` |
+| Director flow | Bare main-image or bare detail-page requests with no cue at all | `references/directors/main-image.md`, `references/directors/detail-page.md` |
+
+The split lives in `skills/ecom-prompt-sop/SKILL.md` (workflow step 3 plus the two-paths section). The eval suite asserts it through a `path` field: bare requests expect `director`, cued requests expect `atom` — asserting only the skill name would let the split silently collapse now that both paths share one skill. The director flows are the original standalone director skills, carried over verbatim with no rule dropped.
 
 ## Five studios
 
@@ -234,7 +235,7 @@ Trigger quality has two tiers, one cheap and one expensive; day to day the cheap
 
 The offline eval's self-test carries **always-true and always-false probes**: unrelated input must resolve to `none`, and an obviously in-scope request must match. Validating only positives lets the criteria silently widen or narrow.
 
-The case set has 34 entries including 4 English inputs — all three skills declare `English keywords` in their description, and these cases verify it actually works. There are also 7 **machine-check failure fixtures**: deliberately non-compliant images (grey background, undersized subject, low resolution, wrong aspect ratio) with assertions that the checker flags them, plus reverse controls confirming it doesn't over-flag. The fixture expectations are the acceptance criteria — when adding a platform rule, add the fixture first, change the checker second. Reversed order means treating the implementation as the spec.
+The case set has 34 entries including 4 English inputs — the skill description declares `English keywords`, and these cases verify it actually works. There are also 7 **machine-check failure fixtures**: deliberately non-compliant images (grey background, undersized subject, low resolution, wrong aspect ratio) with assertions that the checker flags them, plus reverse controls confirming it doesn't over-flag. The fixture expectations are the acceptance criteria — when adding a platform rule, add the fixture first, change the checker second. Reversed order means treating the implementation as the spec.
 
 Each skill ships an `EVAL.md` answer key; `lint_skills.py` verifies it exists and is not referenced by `SKILL.md` — so the agent under evaluation can't read the answers. The eval model goes through DeepSeek's official provider with the key stored as a repo secret and never written to any file; when absent, routing regression fails loudly instead of quietly passing.
 
@@ -266,9 +267,12 @@ Requires Node.js 22+. Selection rationale and real score baselines are in [`eval
 │  │     ├─ _brand-lock.schema.json # brand-lock validation (hex colour, numeric K temperature)
 │  │     ├─ _output-contracts.md    # required sections per studio deliverable
 │  │     └─ _prompt-slots.md        # five-slot spec
-│  ├─ ecom-main-image-prompts/      # main-image director skill
-│  │  └─ references/tools/          # per-model syntax notes (gemini / gpt-image / seedream / qwen)
-│  └─ ecom-detail-page-prompts/     # detail-page director skill (ships the same references/tools/)
+│  │     └─ directors/              # two director flows + platform rules + tool adaptation + per-model library
+│  │        ├─ main-image.md        # bare main-image director flow
+│  │        ├─ detail-page.md       # bare detail-page director flow
+│  │        ├─ platform-rules.md    # per-platform hero rules and AI-labeling duties
+│  │        ├─ tool-adaptation-*.md # tool adaptation split by use (main image / detail page)
+│  │        └─ tools/               # per-model syntax notes (gemini / gpt-image / seedream / qwen)
 ├─ tools/                           # CLI, decompose, assemble, machine-check, fixtures, scorecard, packaging
 ├─ evals/                           # promptfoo configs, 34 cases, offline and real trigger evals
 ├─ CHANGELOG.md

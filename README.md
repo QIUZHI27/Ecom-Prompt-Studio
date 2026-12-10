@@ -39,7 +39,7 @@ python tools/cli.py check-output out/main-01.png --platform amazon           # �
 ```bash
 git clone https://github.com/ADC1920/Ecom-Prompt-Studio.git
 
-# 三个技能要一起装：它们之间有转交判据，缺一个会指向不存在的技能
+# 单一技能，整目录拷过去即可
 cp -r Ecom-Prompt-Studio/skills/* ~/.agents/skills/     # ZCode
 cp -r Ecom-Prompt-Studio/skills/* ~/.claude/skills/     # Claude Code
 ```
@@ -74,15 +74,16 @@ python tools/cli.py check-output out/main-01.png --platform amazon   # 出图后
 
 只拷技能目录不带 `tools/` 时，SKILL.md 里提到脚本的地方按文中清单人工过一遍即可——每条引用处都写了降级做法。
 
-## 三个技能
+## 一个技能，两条路径
 
-| 技能 | 接什么 |
-|---|---|
-| `ecom-prompt-sop` | 五工作室 SOP 原子库：主图、详情页、SKU 批量、模特与视频、图片反推，含品类专项与判据规则库 |
-| `ecom-main-image-prompts` | 主图导演：接无品类线索的裸主图方案，按买家决策链路动态规划整套 |
-| `ecom-detail-page-prompts` | 详情页导演：接无品类线索的裸详情页方案，按品类规划页面结构与逐页提示词 |
+`ecom-prompt-sop` 是唯一技能，内部按需求类型分两条执行路径：
 
-分工判据只有一条：**有品类、动作或细分场景线索 → 走 SOP 原子库；裸主图或裸详情页 → 转交导演技能**。这条规则写死在 `skills/ecom-prompt-sop/SKILL.md` 的使用流程里，评测会盯着它。三个技能互相转交，所以要么都装、要么都不装。
+| 路径 | 接什么 | 读什么 |
+|---|---|---|
+| 原子路由 | 有品类、动作或细分场景线索：品类专项、反推翻新、SKU 批量、图翻译、买家秀、场景图、模特换装、视频 | `references/_atoms/aNN.json` |
+| 导演流程 | 无任何线索的裸主图方案 / 裸详情页方案 | `references/directors/main-image.md`、`references/directors/detail-page.md` |
+
+分流判据写死在 `skills/ecom-prompt-sop/SKILL.md` 的「使用流程」第 3 步与「两条执行路径」一节。评测用 `path` 字段盯着它：裸需求期望 `director`，有线索期望 `atom`——只断言技能名的话，合并后判据会被悄悄抹平。导演流程正文来自原先独立的两个导演技能，规则一条未删。
 
 ## 五工作室
 
@@ -234,9 +235,9 @@ SOP 给的是「方法」，下面几样给的是「判据与范例」：
 
 离线评测的 selftest 带**恒真恒假探针**：无关输入必须判 none、明显电商请求必须命中。只验正例会让判据在无人察觉时变宽或变窄。
 
-用例集 34 条，含 4 条英文输入——三个技能的 description 都写了 `English keywords`，这几条用例就是验证它是否真生效。另有 7 条**机检失败夹具**：故意造不合规图（灰底、主体过小、低分辨率、错误比例），断言 checker 必定报出对应问题，反向对照则验证不误判。夹具的预期值就是验收标准——新增平台规则时先加夹具再改 checker，顺序反了就是拿实现当规范。
+用例集 34 条，含 4 条英文输入——技能 description 里写了 `English keywords`，这几条用例就是验证它是否真生效。另有 7 条**机检失败夹具**：故意造不合规图（灰底、主体过小、低分辨率、错误比例），断言 checker 必定报出对应问题，反向对照则验证不误判。夹具的预期值就是验收标准——新增平台规则时先加夹具再改 checker，顺序反了就是拿实现当规范。
 
-三个技能各带一份 `EVAL.md` 答案键，`lint_skills.py` 校验它存在且未被 `SKILL.md` 引用——避免被评的 agent 直接读到答案。评测模型经 DeepSeek 官方 provider 接入，密钥走仓库 Secret，不落任何文件；未配置时触发回归显式失败并报错，不会出现「没跑测试却全绿」。
+技能带一份 `EVAL.md` 答案键，`lint_skills.py` 校验它存在且未被 `SKILL.md` 引用——避免被评的 agent 直接读到答案。评测模型经 DeepSeek 官方 provider 接入，密钥走仓库 Secret，不落任何文件；未配置时触发回归显式失败并报错，不会出现「没跑测试却全绿」。
 
 ```bash
 python tools/lint_skills.py
@@ -266,9 +267,12 @@ npx promptfoo@0.124.1 eval -c evals/promptfooconfig.quality.yaml   # 需要密�
 │  │     ├─ _brand-lock.schema.json # 品牌锁校验规则（色值必须十六进制、色温必须数值 K）
 │  │     ├─ _output-contracts.md    # 五工位交付物必含段
 │  │     └─ _prompt-slots.md        # 五槽位规范
-│  ├─ ecom-main-image-prompts/      # 主图导演技能
-│  │  └─ references/tools/          # 按模型拆的写法差异（gemini / gpt-image / seedream / qwen）
-│  └─ ecom-detail-page-prompts/     # 详情页导演技能（同样带 references/tools/）
+│  │     └─ directors/              # 两套导演流程 + 平台规则 + 工具适配 + 按模型拆的写法库
+│  │        ├─ main-image.md        # 裸主图导演流程
+│  │        ├─ detail-page.md       # 裸详情页导演流程
+│  │        ├─ platform-rules.md    # 各平台首图规范与 AI 标注义务
+│  │        ├─ tool-adaptation-*.md # 工具适配（主图向 / 详情页向）
+│  │        └─ tools/               # gemini / gpt-image / seedream / qwen 写法差异
 ├─ tools/                           # CLI、拆解、组装、机检、夹具、评分卡、打包
 ├─ evals/                           # promptfoo 配置、34 条用例、离线与真实触发评测
 ├─ CHANGELOG.md
