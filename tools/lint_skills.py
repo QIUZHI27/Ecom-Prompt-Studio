@@ -22,8 +22,17 @@ import re
 import sys
 from pathlib import Path
 
-SKILLS = ["ecom-prompt-sop", "ecom-main-image-prompts", "ecom-detail-page-prompts"]
-SKILLS_ROOT = "skills"  # 三个技能都在仓库根的 skills/ 下
+SKILLS = ["ecom-prompt-sop"]
+SKILLS_ROOT = "skills"  # 技能都在仓库根的 skills/ 下
+
+# 合并后：裸主图/裸详情页导演流程作为 references 正文存在，随主 SKILL.md 一起校验。
+DIRECTOR_REFS = [
+    "references/directors/main-image.md",
+    "references/directors/detail-page.md",
+    "references/directors/platform-rules.md",
+    "references/directors/tool-adaptation-main-image.md",
+    "references/directors/tool-adaptation-detail-page.md",
+]
 
 SECRETS = [
     re.compile(r"sk-[A-Za-z0-9]{32,}"),
@@ -35,6 +44,13 @@ SECRETS = [
 ]
 
 REF_RE = re.compile(r"references/[^`|\]\n]+?\.md")
+
+# 导演文件内部引用的是同目录文件（写作 `platform-rules.md` / `tools/gpt-image.md`），
+# 不带 references/ 前缀，REF_RE 抓不到，单独匹配反引号里的 .md 相对路径。
+DIRECTOR_REF_RE = re.compile(r"`((?:tools/)?[A-Za-z0-9_.\-]+\.md)`")
+
+# 正文里描述「某文件已被移除」的历史说明不算引用；按行剔除再匹配。
+REMOVED_NOTE_RE = re.compile(r"移除|已删除|不再内置|removed")
 
 # 五工位名，与 SKILL.md 工位表一致；索引里的 stations 必须是这五个之一
 STATIONS = {"主图台", "详情页台", "SKU台", "模特与视频台", "反推台"}
@@ -85,6 +101,24 @@ def check_skill(root: Path, name: str, problems: list, warnings: list) -> None:
     for ref in sorted(set(REF_RE.findall(text))):
         if not (skill_dir / ref).exists():
             problems.append(f"[{name}] 引用不存在: {ref}")
+
+    # 合并后导演流程是 references 正文：文件必须在，且其内部引用的同目录文件也要存在。
+    for rel in DIRECTOR_REFS:
+        p = skill_dir / rel
+        if not p.exists():
+            problems.append(f"[{name}] 导演文件缺失: {rel}")
+            continue
+        sub = read(p)
+        # 反引号里提到的裸文件名默认为同目录（references/directors/）；
+        # 主入口 SKILL.md 在技能根（再上两级：directors -> references -> 技能根）。
+        ok_bases = (p.parent, p.parent.parent.parent)
+        # 跳过「已移除」类历史说明所在行，那些文件名不是活引用
+        live = "\n".join(
+            ln for ln in sub.splitlines() if not REMOVED_NOTE_RE.search(ln)
+        )
+        for ref in sorted(set(DIRECTOR_REF_RE.findall(live))):
+            if not any((b / ref).exists() for b in ok_bases):
+                problems.append(f"[{name}] {rel} 引用不存在: {ref}")
 
     body = text[m.end():] if m else text
     lines = body.count("\n") + 1
@@ -459,33 +493,31 @@ def check_interface(root: Path, problems: list) -> None:
 
 
 def check_shared_tool_refs(root: Path, problems: list) -> None:
-    """两个技能各带一份 references/tools/，内容必须逐字节一致。
+    """合并后只有一份 references/directors/tools/，两条导演流程共用。
 
-    技能是独立安装单元，同一批模型写法不能只放一处（另一个技能装完就缺），
-    但又不能各改各的——复制两份必然漂移。折中：两边都带，用断言锁住相等。
+    原先靠「两份副本逐字节相等」防漂移；合并后副本只剩一份，漂移来源消失，
+    改为断言这份副本文件齐全、且两条导演流程都确实指向它——否则某个流程
+    单独安装后读不到模型写法。
     """
-    main_dir = root / SKILLS_ROOT / "ecom-main-image-prompts" / "references" / "tools"
-    detail_dir = root / SKILLS_ROOT / "ecom-detail-page-prompts" / "references" / "tools"
-    if not main_dir.exists() and not detail_dir.exists():
-        problems.append("[tools] 两个技能都缺 references/tools/（模型写法库）")
-        return
-    if not main_dir.exists() or not detail_dir.exists():
-        problems.append("[tools] references/tools/ 只存在于一个技能，另一个装完会缺")
+    tools_dir = root / SKILLS_ROOT / "ecom-prompt-sop" / "references" / "directors" / "tools"
+    if not tools_dir.exists():
+        problems.append("[tools] 缺少 references/directors/tools/（模型写法库）")
         return
 
-    main_files = {p.name for p in main_dir.glob("*.md")}
-    detail_files = {p.name for p in detail_dir.glob("*.md")}
-    if main_files != detail_files:
-        problems.append(f"[tools] 两处模型库文件不一致：仅主图 {sorted(main_files - detail_files)}，"
-                        f"仅详情页 {sorted(detail_files - main_files)}")
-    for name in sorted(main_files & detail_files):
-        a = (main_dir / name).read_bytes()
-        b = (detail_dir / name).read_bytes()
-        if a != b:
-            problems.append(f"[tools] {name} 两处内容不同（复制后漂移）")
+    expected = {"README.md", "gemini-nano-banana.md", "gpt-image.md", "qwen-image.md", "seedream.md"}
+    actual = {p.name for p in tools_dir.glob("*.md")}
+    missing = expected - actual
+    if missing:
+        problems.append(f"[tools] 模型写法库缺文件: {sorted(missing)}")
 
-    if "README.md" not in main_files:
-        problems.append("[tools] 模型库缺 README.md 索引")
+    # 两条导演流程都必须能指向这份库
+    directors_dir = tools_dir.parent
+    for name in ("main-image.md", "detail-page.md"):
+        p = directors_dir / name
+        if not p.exists():
+            continue
+        if "tools/" not in read(p):
+            problems.append(f"[{name}] 未指向共享模型写法库 tools/")
 
 
 def main() -> int:

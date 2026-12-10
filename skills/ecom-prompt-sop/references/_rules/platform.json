@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "note": "平台判据唯一数据源：rules_engine 校验槽位、compose_prompt 注入约束、check_image 取阈值，三者都读本文件。数值是保守基线，不是平台审核结论；平台官方规则更新时以官方为准，改这里的同时改 ecom-main-image-prompts/references/platform-rules.md。ratio_tol / border_white_min / max_bytes 是机检容差，非平台官方值。",
+  "note": "平台判据唯一数据源：rules_engine 校验槽位、compose_prompt 注入约束、check_image 取阈值，三者都读本文件。数值是保守基线，不是平台审核结论；平台官方规则更新时以官方为准，改这里的同时改 references/directors/platform-rules.md。ratio_tol / border_white_min / max_bytes 是机检容差，非平台官方值。",
   "platforms": {
     "amazon": {
       "label": "Amazon",

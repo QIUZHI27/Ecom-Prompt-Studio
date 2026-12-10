@@ -36,8 +36,6 @@ TOP = "Ecom-Prompt-Studio"
 # 打包白名单：只进这些路径。技能目录整树递归，其余按文件/目录精确匹配。
 RUNTIME_GLOBS = [
     "skills/ecom-prompt-sop",
-    "skills/ecom-main-image-prompts",
-    "skills/ecom-detail-page-prompts",
     "tools",
     "evals/cases.json",
     "evals/check_cases.py",
@@ -56,8 +54,11 @@ REQUIRED_IN_ZIP = [
     "skills/ecom-prompt-sop/SKILL.md",
     "skills/ecom-prompt-sop/references/_rules/platform.json",
     "skills/ecom-prompt-sop/references/_atoms/a01.json",
-    "skills/ecom-main-image-prompts/SKILL.md",
-    "skills/ecom-detail-page-prompts/SKILL.md",
+    # 合并后导演流程在技能内，打包必须带上，否则裸需求路径读不到
+    "skills/ecom-prompt-sop/references/directors/main-image.md",
+    "skills/ecom-prompt-sop/references/directors/detail-page.md",
+    "skills/ecom-prompt-sop/references/directors/platform-rules.md",
+    "skills/ecom-prompt-sop/references/directors/tools/gpt-image.md",
     "tools/cli.py",
     "tools/check_image.py",
     "tools/slop_check.py",
@@ -178,7 +179,9 @@ def selftest() -> int:
         except (OSError, ValueError) as exc:
             print(f"FAIL 打包失败：{exc}")
             return 1
-        if info["files"] < 60:
+        # 合并后实测 84 个文件（技能整树 + 工具链 + 评测 + 元文件）。
+        # 下限取 75，留出删文件的正常余量，同时能抓住白名单被写漏。
+        if info["files"] < 75:
             fails.append(f"包内文件数异常偏少：{info['files']}")
         problems = verify(out)
         fails.extend(problems)

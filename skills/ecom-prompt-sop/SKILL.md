@@ -1,7 +1,7 @@
 ---
 name: ecom-prompt-sop
 license: MIT
-description: "电商视觉五工作室（AI 主图台 / AI 详情页台 / SKU 批量与跨平台台 / 模特与视频台 / 图片反推台）：电商生图提示词 SOP 的拆解库，按工位路由到对应原子，取出可直接投喂生图工具的中文提示词与分步操作指引。主图台做全平台主图/首图/轮播/白底/买家秀/场景图；详情页台做详情页长图与逐页策划；SKU 台做多色多件套批量、多产品替换、3:4 转 1:1、图内文字批量翻译；模特与视频台做模特换头换装、多姿势模特图、电商视频生成；反推台做爆款图与视频反推、对标场景复刻、旧图翻新、SKU 版式替换。覆盖跨境与国内平台、品类专项（服饰/3C 数码/美妆日化/美食/家具/包包/海产品/百货杯壶/檀木串珠线香）、视频反推故事板。当用户要为产品生成电商图提示词、做主图或详情页方案、反推对标图与对标视频、翻新旧图、批量处理 SKU 或图内文字、生成模特图或产品视频提示词时使用——用户未点名『SOP』也要用。English keywords: e-commerce image prompt SOP library, main image studio, detail page studio, SKU batch studio, model and video studio, reverse engineering studio, product hero image prompt, white background photo, buyer show, benchmark reverse engineering, SKU batch, image text translation, AI model swap, product video prompt, video reverse engineering storyboard."
+description: "电商视觉全流程技能：五工作室拆解库（AI 主图台 / AI 详情页台 / SKU 批量与跨平台台 / 模特与视频台 / 图片反推台）+ 两套裸需求导演流程（全平台主图导演、详情页导演），一个技能覆盖从裸需求到细分场景的全部电商生图提示词工作。主图台做全平台主图/首图/轮播/白底/买家秀/场景图；无品类线索的裸主图方案走主图导演流程，按买家决策链路动态规划整套；详情页台做详情页长图与逐页策划；裸详情页方案走详情页导演流程，按品类动态决定页数与版式；SKU 台做多色多件套批量、多产品替换、3:4 转 1:1、图内文字批量翻译；模特与视频台做模特换头换装、多姿势模特图、电商视频生成；反推台做爆款图与视频反推、对标场景复刻、旧图翻新、SKU 版式替换。覆盖跨境与国内平台、品类专项（服饰/3C 数码/美妆日化/美食/家具/包包/海产品/百货杯壶/檀木串珠线香）、视频反推故事板。当用户要为产品生成电商图提示词、做主图或详情页方案、反推对标图与对标视频、翻新旧图、批量处理 SKU 或图内文字、生成模特图或产品视频提示词时使用——用户未点名『SOP』也要用。English keywords: e-commerce image prompt SOP library, main image director, detail page director, product hero image, listing image prompt generator, AI product photography prompt, platform-compliant product image, detail page prompts, listing long-page prompt, SKU batch studio, model and video studio, reverse engineering studio, white background photo, buyer show, benchmark reverse engineering, SKU batch, image text translation, AI model swap, product video prompt, video reverse engineering storyboard."
 ---
 
 # 电商视觉五工作室
@@ -50,7 +50,7 @@ description: "电商视觉五工作室（AI 主图台 / AI 详情页台 / SKU �
    - **要真人或视频**（模特换头换装、多姿势模特图、视频生成） → 工位四；
    - **产物是详情页/长图** → 工位二；
    - **其余视觉素材生成** → 工位一。
-3. **裸需求第一判据**：请求是「裸主图方案」或「裸详情页方案」——没有任何品类专项命中，不涉及反推/翻新/复刻/SKU 批量/比例转换/图内文字翻译/买家秀/场景图/模特换装/视频，也未点名本库 SOP——则**不进本库**：主图方案转 `ecom-main-image-prompts` 技能，详情页方案转 `ecom-detail-page-prompts` 技能。其余情形继续第 4 步。
+3. **裸需求第一判据**：请求是「裸主图方案」或「裸详情页方案」——没有任何品类专项命中，不涉及反推/翻新/复刻/SKU 批量/比例转换/图内文字翻译/买家秀/场景图/模特换装/视频，也未点名本库 SOP——则**不进五工位原子路由**，改走本技能内置的导演流程：主图方案读 `references/directors/main-image.md`，详情页方案读 `references/directors/detail-page.md`，按其中完整流程执行。其余情形继续第 4 步。
 4. 在该工位的篇目表定位**唯一最匹配**的原子。裁决顺序：用户点名篇号 > 品类专项 > 通用篇；用户点名篇号（如「02 号 SOP」「爆款反推里的 04」）按篇目名里的篇号前缀匹配（篇号与目录号 01-05 重合时，以用户描述的内容意图为准，拿不准先问）；两篇都可能匹配时按判据列裁决，仍拿不准就先问用户，不要凭感觉挑。
 5. 读 `references/_atoms/aNN.json`（篇目表给出编号），取 `templates` 的模板、`rules` 的规则、`checklists` 的验收项；需要上下文与示例时读同一原子的 `source_text`，不必再找外部文档。
 6. 严格按原子里的模板与步骤执行，并按该工位的门禁自查；原子里的硬规则（产品外观锁定、信息真实性、不露脸等）不得删减或弱化。
@@ -78,9 +78,18 @@ python tools/cli.py validate-prompt --file prompt.txt --platform amazon   # 反 
 
 它把 `slop_check`（堆词、绝对化用语、AI 痕迹）与 `rules_engine`（平台阈值、禁文字、必填槽位、AI 标注义务）一起跑。**没有脚本时**：按 `references/_output-contracts.md` 的「通用要求」逐条人工过，重点是有没有绝对化用语、有没有残留占位符、平台的文字与模特政策是否核对过。
 
-## 与既有技能的分工
+## 两条执行路径
 
-裸主图/裸详情页的通用方案由 `ecom-main-image-prompts`、`ecom-detail-page-prompts` 承接（第 3 步第一判据）。本技能的价值在**拆解后的模板与细分场景**：品类专项规则、爆款反推、SKU 批量、图翻译、模特与视频等，以及用户点名要完整 SOP 时。
+本技能有两种工作方式，按第 3 步判据二选一：
+
+| 路径 | 接什么 | 怎么走 |
+|---|---|---|
+| **原子路由**（五工位） | 有品类、动作或细分场景线索：品类专项、反推翻新、SKU 批量、图翻译、买家秀、场景图、模特换装、视频等 | 判工位 → 定位唯一原子 → 读 `references/_atoms/aNN.json` 执行（下文五工位篇目表） |
+| **导演流程**（裸需求） | 无任何线索的裸主图方案 / 裸详情页方案 | 主图读 `references/directors/main-image.md`，详情页读 `references/directors/detail-page.md`，按该文件完整流程执行 |
+
+导演流程是原本独立的两个导演技能并入本技能后的正文，规则一条未删：主图导演含输入协议、产品锁定、平台首图与 AI 合规、动态规划与十字段风格锁、模特规则、图中文字、证据账本、输出边界、研究门、反 AI 感与保真评分卡；详情页导演含输入协议、页面策划自由、设计感强化、信息密度、文字排版、镜头构图、AI 合规、先锚定再批量、机检。两者的工具适配与平台规则在同目录：`platform-rules.md`、`tool-adaptation-main-image.md`、`tool-adaptation-detail-page.md`、`tools/`。
+
+导演流程产出后若要继续做批次变体、反推或模特视频，回到本文件的工位篇目表。
 
 ---
 
