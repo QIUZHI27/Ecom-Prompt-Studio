@@ -8,11 +8,18 @@
 - **范例**：正样本语料库，按相似度检索出已经出过好图的写法
 - **反馈**：出图后按平台机检，再过一道保真评分卡；机检规则本身有失败夹具守着，不会被悄悄放宽
 
-`skills/` 下三个目录各是一个完整技能，拷进本地技能目录即可使用；`tools/` 里是配套的工具链，任何 agent 平台或纯终端都能跑。两者可以分开用，也可以打成自带工具链的包——见[装成自带工具链的包](#装成自带工具链的包)。
+安装时只需复制 `skills/ecom-prompt-sop/` 这一个目录，已包含 34 篇 SOP、两条导演流程和原文读取脚本。额外的校验工具见[装成自带工具链的包](#装成自带工具链的包)。
 
 ## 给 agent 用
 
-技能正文是给人读的说明，但 agent 需要的是能直接调的东西。这一层单独准备了：
+在 Codex 中可直接说「$ecom-prompt-sop 按实拍写 3 张保温杯主图提示词，首图白底，其余两张用通勤场景，不写容量或保温时长」。先按 [SKILL.md](skills/ecom-prompt-sop/SKILL.md) 选篇，再从技能目录读取对应规范。
+
+```bash
+python -X utf8 scripts/read_sop.py a21 main --series
+python -X utf8 scripts/read_sop.py a30 video
+```
+
+返回 Markdown 原文与对应工位的验收要求。完整仓库还可从仓库根目录运行以下命令。
 
 ```bash
 python tools/cli.py query-atom --category 杯壶 --output 主图 --action 生成   # 定位原子
@@ -24,15 +31,14 @@ python tools/cli.py check-output out/main-01.png --platform amazon           # �
 
 五条命令都输出 JSON，结论与退出码一致——有问题时退出码非零，不会被当成通过。
 
-每个 SKILL.md 里都写了这层，并同时写了**没有脚本时怎么人工走**：判据完全一致，只是多几步手工。这样装了技能但没装工具链也不会卡住。
 
-`skills/ecom-prompt-sop/interface.json` 是给 agent 判断「该不该接这个技能」用的：输入输出契约、排除项、可调命令、交付门禁、降级路径都在里面。篇目路由不重复写在这份文件里，仍以 `references/_index.json` 为唯一权威。
+`skills/ecom-prompt-sop/interface.json` 是给 agent 判断「该不该接这个技能」用的：输入输出契约、排除项、可调命令、交付门禁、降级路径都在里面。路由优先级见 SKILL.md，索引和 query-atom 用于查找候选。
 
 ## 快速开始
 
 ### 方式一：只取提示词
 
-不需要 Python，也不需要任何 agent。直接浏览 [`skills/ecom-prompt-sop/references/_atoms/`](skills/ecom-prompt-sop/references/_atoms/)：34 个原子各是一个 JSON，`source_text` 字段是完整原文，`templates` 里是可直接复制的提示词模板。
+不需要 Python，也不需要任何 agent。直接浏览 [`skills/ecom-prompt-sop/references/_atoms/`](skills/ecom-prompt-sop/references/_atoms/)：34 个原子各是一个 JSON，`source_text` 字段是完整原文，`templates` 可能包含规划指令、输出骨架或返修片段，按原文阶段选用。
 
 ### 方式二：装成技能
 
@@ -40,7 +46,7 @@ python tools/cli.py check-output out/main-01.png --platform amazon           # �
 git clone https://github.com/QIUZHI27/Ecom-Prompt-Studio.git
 
 # 单一技能，整目录拷过去即可
-cp -r Ecom-Prompt-Studio/skills/* ~/.agents/skills/     # ZCode
+cp -r Ecom-Prompt-Studio/skills/* ~/.agents/skills/     # Codex / ZCode
 cp -r Ecom-Prompt-Studio/skills/* ~/.claude/skills/     # Claude Code
 ```
 
@@ -72,7 +78,7 @@ python tools/cli.py validate-prompt --file p.txt --platform amazon   # 反 AI �
 python tools/cli.py check-output out/main-01.png --platform amazon   # 出图后平台机检
 ```
 
-只拷技能目录不带 `tools/` 时，SKILL.md 里提到脚本的地方按文中清单人工过一遍即可——每条引用处都写了降级做法。
+仅安装技能时可用 scripts/read_sop.py。无 Python 时直接读取 source_text 和 references/_output-contracts.md。
 
 ## 一个技能，两条路径
 
@@ -225,7 +231,7 @@ SOP 给的是「方法」，下面几样给的是「判据与范例」：
 技能选错是用户最容易感知的问题，触发回归是评测主线。CI 分三层：
 
 1. **静态检查**（每次 push / PR）：`lint_skills.py` + `check_cases.py` + `atomize.py check` + 离线触发评测 + 机检失败夹具 + 全部脚本自检 + promptfoo 配置结构校验，不需要密钥
-2. **触发回归**（每次 push / PR）：promptfoo 跑 34 条提示，断言命中的技能名与**原子编号**；评测输入直接读三个 `SKILL.md`，路由表一改立刻生效
+2. **触发回归**（每次 push / PR）：promptfoo 跑 34 条提示，断言命中的技能名与**原子编号**；评测输入直接读技能入口 `SKILL.md`，路由表一改立刻生效
 3. **文本质量抽检**（每周一 + 手动）：按原子编号读 `source_text` 生成提示词，用 `llm-rubric` 按该 SOP 的硬规则评分
 
 触发质量有两个层次，一贵一贱，日常靠前者：

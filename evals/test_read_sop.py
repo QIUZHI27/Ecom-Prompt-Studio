@@ -1,0 +1,49 @@
+"""Exercise the installed skill without repository tools or network access."""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1] / "skills" / "ecom-prompt-sop"
+sys.path.insert(0, str(ROOT / "scripts"))
+from read_sop import REF, SECTIONS, STATIONS, packet
+
+
+class ReaderTests(unittest.TestCase):
+    def test_sources_and_contracts(self):
+        files = sorted((REF / "_atoms").glob("a*.json"))
+        self.assertGreaterEqual(len(files), 34)
+        for path in files:
+            atom = json.loads(path.read_text(encoding="utf-8"))
+            for station in atom["stations"]:
+                mode = next(m for m, name in STATIONS.items() if name == station)
+                with self.subTest(atom=path.stem, mode=mode):
+                    result = packet(path.stem, [mode])
+                    self.assertEqual(result.count(atom["source_text"]), 1)
+                    for number in set(SECTIONS.values()):
+                        self.assertEqual("## " + number in result.split("# 交付核对")[-1],
+                                         number == SECTIONS[mode])
+
+    def test_directors(self):
+        for mode, name in [("main", "main-image"), ("detail", "detail-page")]:
+            result = packet("director-" + mode, [mode], True)
+            self.assertIn((REF / f"directors/{name}.md").read_text(encoding="utf-8"), result)
+            self.assertIn((REF / "_brand-lock.md").read_text(encoding="utf-8"), result)
+
+    def test_invalid_inputs(self):
+        for key, mode in [("../a01", "main"), ("director-main", "detail"), ("a21", "video")]:
+            with self.assertRaises(ValueError):
+                packet(key, [mode])
+
+    def test_cli_outside_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = subprocess.check_output(
+                [sys.executable, str(ROOT / "scripts/read_sop.py"), "a34", "reverse", "video"],
+                cwd=tmp, encoding="utf-8")
+        self.assertEqual(output.strip(), packet("a34", ["reverse", "video"]).strip())
+
+
+if __name__ == "__main__":
+    unittest.main()

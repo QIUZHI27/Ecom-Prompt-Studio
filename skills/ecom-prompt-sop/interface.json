@@ -1,11 +1,11 @@
 {
   "schema": "ecom-prompt-studio/skill-interface@1",
   "name": "ecom-prompt-sop",
-  "version": "1.0.0",
-  "updated_at": "2026-11-26",
-  "note": "机器可读接口层：让 agent 不读全文就能判断「该不该接、要什么输入、调什么命令、没脚本怎么降级」。篇目路由不在这里——权威在 references/_index.json，本文件只 add-ref 不复制，避免两份漂移。",
+  "version": "1.1.0",
+  "updated_at": "2026-12-12",
+  "note": "先按 SKILL.md 选路径，索引提供篇目信息。单独安装可运行 scripts/read_sop.py，tools/ 命令仅在完整仓库根目录运行。",
   "intent": {
-    "job_to_be_done": "把电商生图需求按工位路由到唯一原子，取出可直接投喂的中文提示词模板与配套规则、清单、占位符，并在交付前按输出契约与平台判据自检。",
+    "job_to_be_done": "按每个独立任务选原子或导演流程，执行适用规范，默认输出可直接使用的逐张、逐屏或逐镜提示词。",
     "target_users": [
       "电商卖家与运营",
       "视觉设计师",
@@ -33,8 +33,8 @@
     ]
   },
   "routing": {
-    "authority": "references/_index.json",
-    "note": "篇目、工位、触发词、槽位、产物全部以 _index.json 为准，本文件不复制。要路由就查它，或用 tools/cli.py query-atom。",
+    "authority": "SKILL.md",
+    "note": "路由判据以 SKILL.md 为准，索引和 query-atom 仅供查找候选。",
     "station_order": [
       "反推台",
       "SKU台",
@@ -42,9 +42,9 @@
       "详情页台",
       "主图台"
     ],
-    "station_rule": "自上而下取第一个命中项：动作是反推/翻新/复刻/对标 → 反推台（不看产物）；要批量变体 → SKU台；要真人或视频 → 模特与视频台；产物是详情页 → 详情页台；其余 → 主图台。",
+    "station_rule": "先尊重点名规范，再按实际动作和指定格式、品类、通用篇、导演流程匹配。主图含模特仍属主图，换装与姿势系列才按模特任务处理。",
     "bare_request_handoff": {
-      "note": "裸主图方案走主图导演流程，裸详情页方案走详情页导演流程——两者都在本技能内，不再转交到别的技能。判据：无品类专项命中、不涉反推/翻新/复刻/SKU/比例转换/图内文字翻译/买家秀/场景图/模特换装/视频，且未点名本库 SOP。",
+      "note": "无专项或通用篇命中的普通主图、详情页方案进入相应导演流程。",
       "path": "director",
       "main_image": "references/directors/main-image.md",
       "detail_page": "references/directors/detail-page.md"
@@ -52,14 +52,19 @@
   },
   "tools": [
     {
+      "command": "python -X utf8 scripts/read_sop.py <aNN|director-main|director-detail> <main|detail|sku|model|video|reverse> [更多工位] [--series]",
+      "when": "技能根目录，已选规范后",
+      "returns": "Markdown 原文、匹配工位的输出契约与可选品牌锁"
+    },
+    {
       "command": "python tools/cli.py query-atom --category <品类> --output <产物> --action <动作>",
-      "returns": "JSON：命中的原子 id、标题、工位、得分与依据",
-      "when": "已识别品类/产物/动作三者之一后，定位唯一原子"
+      "returns": "JSON：候选编号、标题、工位、任务与得分",
+      "when": "查找候选，分数不能替代路由判据"
     },
     {
       "command": "python tools/cli.py get-template --atom <aNN> [--index <n>]",
       "returns": "JSON：该原子的模板、规则、清单、占位符",
-      "when": "已定位原子，要一次取全部可用内容，不必逐个读 JSON 字段"
+      "when": "只查提取字段，写成稿应读取 source_text"
     },
     {
       "command": "python tools/cli.py find-rule --query <关键词或规则id>",
@@ -78,16 +83,16 @@
     }
   ],
   "gates": [
-    "占位符全部替换，产物里不得残留【】、{{}}、[]",
+    "清除未填字段和示例值，保留用户指定的字面符号",
     "该原子的 rules 逐条过一遍，冲突处写明取舍理由",
     "每条提示词以输出边界句收尾（禁止项、不得继承项）",
     "推断的信息标注为假设，不得写成已确认事实",
     "平台首图规范（白底、占比、比例、文字政策）已核对",
     "卖点分「已确认 / 有依据 / 待补证 / 禁止」四级，只说前两级",
-    "涉及写实 AI 人物时，目标平台的 AI 标注义务已确认"
+    "标明平台规则、人物披露的核实状态，未核实不宣称已完成"
   ],
   "degradation": {
-    "no_repo_tools": "只装了技能目录、没有 tools/ 时：路由读 references/_index.json，内容读 references/_atoms/aNN.json，交付前按 references/_output-contracts.md 逐条人工过，机检项按 references/_rules/platform.json 的阈值人工核对。判据完全一致，只是多几步手工。",
+    "no_repo_tools": "用 scripts/read_sop.py 或直接读原文和输出契约。未执行检测的项目标待核。",
     "no_atoms_index": "若 _atoms/index.json 缺失，跑 python tools/atomize.py merge 重建（原子自带 source_text，索引可完全重算）。",
     "no_pillow": "check_image / visual_audit 在无 Pillow 时只做结构检查，像素类检查标 skipped。skipped 不等于通过，不得当作已验收。",
     "no_ocr": "OCR 不可用时图内文字项标 skipped，须人工核对文字与乱码，不得当作已通过。"
@@ -99,6 +104,7 @@
     "slots": "references/_prompt-slots.md",
     "output_contracts": "references/_output-contracts.md",
     "brand_lock": "references/_brand-lock.md",
-    "corpus": "references/_corpus/entries.jsonl"
+    "corpus": "references/_corpus/entries.jsonl",
+    "examples": "references/writing-examples.md"
   }
 }

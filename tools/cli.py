@@ -20,6 +20,7 @@ _atoms/aNN.json、从 templates 挑一个，全靠模型自觉，任一步错就
 """
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -101,6 +102,8 @@ def get_template(args):
     if not args.atom:
         return {"error": "缺少 --atom，例如 a21"}
 
+    if not re.fullmatch(r"a[0-9]{2}", args.atom):
+        return {"error": "原子编号应为 aNN"}
     path = ATOM_DIR / f"{args.atom}.json"
     if not path.exists():
         return {"error": f"原子不存在：{args.atom}"}
@@ -119,6 +122,9 @@ def get_template(args):
         "stations": atom.get("stations"),
         "template_count": len(templates),
         "templates": picked,
+        "source_path": path.relative_to(SOP_DIR).as_posix(),
+        "usage": "按 source_text 的任务阶段选模板，不要默认取第一条。",
+        **({"source_text": atom["source_text"]} if not templates else {}),
         "rules": atom.get("rules") or [],
         "checklists": atom.get("checklists") or [],
         "placeholders": atom.get("placeholders") or [],

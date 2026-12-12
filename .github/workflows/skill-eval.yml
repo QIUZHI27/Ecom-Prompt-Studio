@@ -43,6 +43,8 @@ jobs:
           node-version: "22"
       - name: frontmatter / 引用 / 路由覆盖 / 长度预算 / 占位符 / 密钥
         run: python tools/lint_skills.py
+      - name: 验证独立技能读取脚本
+        run: python evals/test_read_sop.py
       - name: 触发用例与 Markdown 视图一致性
         run: python evals/check_cases.py
       - name: 离线触发评测（零模型调用，无需密钥）
