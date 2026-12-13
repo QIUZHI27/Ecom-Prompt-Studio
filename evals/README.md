@@ -6,8 +6,8 @@
 
 真实技能触发要装进 Claude Code / Codex / ZCode 再发消息，依赖各引擎 CLI、登录态和图形界面，不适合每次 PR 都跑。这里改用「模型只看描述与路由表、只输出路由结论」的方式近似触发判断：
 
-- 输入就是三个 `SKILL.md` 的 description 与 `ecom-prompt-sop` 路由表全文，没有别的上下文。
-- 模型只输出 `{"skill": ..., "doc": ..., "reason": ...}`，断言比对技能名与 SOP 路径。
+- 输入为单个技能的 description 与正文，路由器只选择一个主路径。
+- 模型只输出 `{"skill": ..., "path": ..., "doc": ..., "reason": ...}`，断言比对技能名、执行路径与文档。
 - 路由表或 description 改动会实时反映到评测输入，不需要维护副本。
 
 这层能稳定抓住「选错技能」「选错品类专项」「裸主图/裸详情页没转交」这类回归，但不检验模型最终生成的提示词质量，那部分由 `promptfooconfig.quality.yaml` 抽检。
@@ -16,14 +16,20 @@
 
 | 文件 | 作用 |
 |---|---|
-| `cases.json` | 30 条用例的唯一数据源（含越界、注入与同类篇目分流） |
-| `router.js` | 从仓库读取三个 SKILL.md，拼装路由提示词 |
+| `cases.json` | 34 条用例的唯一数据源（含越界、注入与同类篇目分流） |
+| `router.js` | 从仓库读取 SKILL.md，拼装路由提示词 |
 | `assert_route.js` | 解析模型输出，比对技能与 SOP；兼容 JSON 与纯文本两种返回 |
 | `gen_tests.js` | 把 cases.json 展开为 promptfoo 测试 |
 | `promptfooconfig.yaml` | 触发回归配置 |
-| `quality-cases.json` | 3 条文本质量抽检用例，含 SOP 路径与评分规则 |
+| `quality-cases.json` | 6 条文本质量抽检用例，含路径、工位与评分规则 |
 | `quality-prompt.js` / `quality-tests.js` / `promptfooconfig.quality.yaml` | 质量抽检的提示词、测试与配置 |
 | `check_cases.py` | 一致性校验，CI 每次运行 |
+
+## 复核成稿上下文
+
+在仓库根目录运行 `python evals/test_read_sop.py` 和 `node --test evals/test_quality.js`。两者都不调用模型。Node 调用 Python 3 读取规范，默认命令为 `python`，可用环境变量 `PYTHON` 指向解释器。
+
+质量用例预选路径，`atom` 可填 aNN 或导演流程名，`modes` 指定交付工位，`also` 追加关联规范，`series` 加载品牌锁。只给生成模型技能入口、读取结果和任务。评分量表单独交给裁判。要求 JSON 数组时可用 `arrayLength` 约束数量、唯一性和元素类型。此层不测试自主选篇、工具调用或图片质量。新版调整了 q2 的成稿要求，旧版三例分数不可直接比较。
 
 ## 新增用例
 

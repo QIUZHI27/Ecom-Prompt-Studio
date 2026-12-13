@@ -32,10 +32,12 @@ def source(key, modes):
     return atom["source_text"]
 
 
-def packet(key, modes, series=False):
-    sop = source(key, modes)
+def packet(key, modes, series=False, also=()):
+    parts = []
+    for item in dict.fromkeys([key, *also]):
+        parts.extend(["# 任务规范 " + item, source(item, modes)])
     sections = re.split(r"(?m)(?=^## )", read("_output-contracts.md"))
-    parts = ["# 任务规范 " + key, sop, "# 交付核对"]
+    parts.append("# 交付核对")
     for prefix in dict.fromkeys(["通用要求", *(SECTIONS[m] for m in modes), "自检清单"]):
         matches = [s for s in sections if s.startswith("## " + prefix)]
         if len(matches) != 1:
@@ -51,9 +53,10 @@ if __name__ == "__main__":
     parser.add_argument("key", help="aNN / director-main / director-detail")
     parser.add_argument("modes", nargs="+", choices=list(SECTIONS))
     parser.add_argument("--series", action="store_true")
+    parser.add_argument("--also", action="append", default=[], help="追加规范编号，可重复")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     try:
-        print(packet(args.key, args.modes, args.series))
+        print(packet(args.key, args.modes, args.series, args.also))
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))

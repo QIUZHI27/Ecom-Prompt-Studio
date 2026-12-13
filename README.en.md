@@ -226,7 +226,7 @@ Picking the wrong skill is the most visible failure mode, so routing regression 
 
 1. **Static checks** (every push / PR): `lint_skills.py` + `check_cases.py` + `atomize.py check` + offline trigger eval + machine-check failure fixtures + all script self-tests + promptfoo config validation — no keys needed
 2. **Routing regression** (every push / PR): promptfoo runs 34 prompts and asserts the matched skill name and **atom ID**; eval input reads the three `SKILL.md` files directly, so a routing-table edit takes effect immediately
-3. **Text quality sampling** (weekly + manual): generates prompts by atom ID from `source_text` and scores them with `llm-rubric` against that SOP's hard rules
+3. **Text quality sampling** (weekly + manual) loads the skill, selected SOPs and delivery contracts via Python 3. Model grading is supplemented by schema checks for requests with a fixed JSON array length.
 
 Trigger quality has two tiers, one cheap and one expensive; day to day the cheap one carries it:
 

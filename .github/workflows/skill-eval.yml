@@ -45,6 +45,8 @@ jobs:
         run: python tools/lint_skills.py
       - name: 验证独立技能读取脚本
         run: python evals/test_read_sop.py
+      - name: 离线验证质量用例的实际输入
+        run: node --test evals/test_quality.js
       - name: 触发用例与 Markdown 视图一致性
         run: python evals/check_cases.py
       - name: 离线触发评测（零模型调用，无需密钥）
@@ -130,6 +132,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
       - uses: actions/setup-node@v7
         with:
           node-version: "22"

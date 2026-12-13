@@ -17,6 +17,7 @@
 ```bash
 python -X utf8 scripts/read_sop.py a21 main --series
 python -X utf8 scripts/read_sop.py a30 video
+python -X utf8 scripts/read_sop.py a26 sku --also a25 --series
 ```
 
 返回 Markdown 原文与对应工位的验收要求。完整仓库还可从仓库根目录运行以下命令。
@@ -232,7 +233,7 @@ SOP 给的是「方法」，下面几样给的是「判据与范例」：
 
 1. **静态检查**（每次 push / PR）：`lint_skills.py` + `check_cases.py` + `atomize.py check` + 离线触发评测 + 机检失败夹具 + 全部脚本自检 + promptfoo 配置结构校验，不需要密钥
 2. **触发回归**（每次 push / PR）：promptfoo 跑 34 条提示，断言命中的技能名与**原子编号**；评测输入直接读技能入口 `SKILL.md`，路由表一改立刻生效
-3. **文本质量抽检**（每周一 + 手动）：按原子编号读 `source_text` 生成提示词，用 `llm-rubric` 按该 SOP 的硬规则评分
+3. **文本质量抽检**（每周一 + 手动）加载技能正文、所选规范和交付要求，用模型评分。指定 JSON 数组的用例另验结构与数量。详见 [评测说明](evals/README.md)。
 
 触发质量有两个层次，一贵一贱，日常靠前者：
 

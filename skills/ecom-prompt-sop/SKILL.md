@@ -13,6 +13,12 @@ description: "为电商商品策划、编写或修订逐张生图和逐镜视频
 3. 按下表为每个独立目标选一条路径。先识别否定、举例和限制条件，如“不要模特”不等于换装，“多张”不等于多 SKU。组合任务按依赖拆开，如先反推版式再生成三色变体。共用同一商品锁，分别验收。
 4. 读取所选规范和对应交付要求，再写成稿。交付前按文末检查。通常无需展示篇号、内部步骤或检查过程。
 
+### 多图、套图与局部修改
+
+- 按上传顺序或文件名给素材编号。逐张记下能证明的部位、所属款色和允许借用的内容。成稿直接写“图 1 定杯身，图 2 只补杯盖接缝，图 3 只借光位”。多角度可互补，同一部位出现不同结构时先按用户指定版本，未指定且影响交付就问选哪版。清晰度不能证明是哪一款。没有背面或内部依据时换成已知视角，用户专要该细节时索取对应素材。
+- 把商品款式、每张画面内的件数、输出张数分开。先列用户指定的有效组合，再展开每组的画面用途与比例。例：“红色两件装、蓝色三件装，各一张白底和一张场景，另加一张总览”共 5 张。不得补红三件、蓝两件，也不要把总览重复分配。只有要求每种组合时才交叉展开。多色不自动附赠详情页。
+- 局部返修以用户选定的版本为底图，写明修改区域、允许变化和必须保留项。只换背景时允许重建接触影，不重绘商品；只改字时锁定其他字块。若底图已有错误，以原始商品证据纠正相关部位。按参考页拆屏先数独立模块，用户指定屏数优先，缺证据的模块换成有依据的购买问题。
+
 ## 两条执行路径
 
 用户明确点名的篇号、标题或导演流程优先。SOP 号看下表，和文件编号不同，例如 02 号是 a03，04 号是 a10。若编号与任务冲突且影响结果，先澄清。其余按下列顺序匹配，每一步只选一个主规范。表中 `_atoms/` 均相对 `references/`。
@@ -78,9 +84,12 @@ description: "为电商商品策划、编写或修订逐张生图和逐镜视频
 python -X utf8 scripts/read_sop.py a21 main detail --series
 python -X utf8 scripts/read_sop.py a30 video
 python -X utf8 scripts/read_sop.py a34 reverse video
+python -X utf8 scripts/read_sop.py a26 sku --also a25 --series
 python -X utf8 scripts/read_sop.py director-main main --series
 python -X utf8 scripts/read_sop.py director-detail detail --series
 ```
+
+同一交付物确需多篇时，按执行顺序用 `--also` 追加，可重复。列全需要的工位，每篇至少匹配其中一个。不同交付物分开读。只拆视频用 a32 reverse，不附加创作分镜。
 
 没有 Python 时，直接读对应 JSON 的 `source_text` 或导演文件，加上 `references/_output-contracts.md` 通用与对应工位段。套图读 `references/_brand-lock.md`。原文包含完整上下文，提取字段只辅助检索，可能缺标题、漏规则或为空（如 a30）。不要按模板数组的第一项默认执行白底预处理。指定模型时按需看 `references/directors/tool-adaptation-main-image.md` 或 `references/directors/tool-adaptation-detail-page.md`，再读其指向的模型说明。
 

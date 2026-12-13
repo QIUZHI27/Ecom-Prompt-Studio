@@ -32,6 +32,20 @@ class ReaderTests(unittest.TestCase):
             self.assertIn((REF / f"directors/{name}.md").read_text(encoding="utf-8"), result)
             self.assertIn((REF / "_brand-lock.md").read_text(encoding="utf-8"), result)
 
+    def test_combined_cli(self):
+        args = [sys.executable, str(ROOT / "scripts/read_sop.py"), "a26", "sku", "detail",
+                "--also", "a25", "--also", "a26", "--series"]
+        output = subprocess.check_output(args, encoding="utf-8")
+        def original(key):
+            return json.loads((REF / f"_atoms/{key}.json").read_text(encoding="utf-8"))["source_text"]
+        self.assertLess(output.index(original("a26")), output.index(original("a25")))
+        for block in [original("a26"), original("a25"), "## ②", "## ③", "## 通用要求",
+                      "## 自检清单", (REF / "_brand-lock.md").read_text(encoding="utf-8")]:
+            self.assertEqual(output.count(block), 1)
+        bad = subprocess.run(args + ["--also", "a30"], capture_output=True)
+        self.assertEqual(bad.returncode, 2)
+        self.assertEqual(bad.stdout, b"")
+
     def test_invalid_inputs(self):
         for key, mode in [("../a01", "main"), ("director-main", "detail"), ("a21", "video")]:
             with self.assertRaises(ValueError):
