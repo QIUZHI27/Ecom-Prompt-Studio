@@ -3,8 +3,8 @@
 <p align="center">An e-commerce skill for Codex and Claude Code<br>Turn product photos or descriptions into prompts for each image or video shot.</p>
 
 <p align="center">
-  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.1.0/ecom-prompt-sop-v3.1.0.zip"><strong>Download skill</strong></a> ·
-  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.1.0/Ecom-Prompt-Studio-v3.1.0.zip">Full toolkit</a> ·
+  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.1.1/ecom-prompt-sop-v3.1.1.zip"><strong>Download skill</strong></a> ·
+  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.1.1/Ecom-Prompt-Studio-v3.1.1.zip">Full toolkit</a> ·
   <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/latest">Release notes</a> ·
   <a href="README.md">简体中文</a>
 </p>
@@ -19,7 +19,7 @@ Upload a photo and describe the image you want. Prompts default to Chinese, so s
 
 > Match the ivory mug’s proportions, the thickness of its matching screw cap and the seam below it. Center the mug upright with its black logo facing the camera. Keep the entire lid and base in frame. Use a seamless white background. Soft light from the front left draws a narrow highlight down the mug, with a faint contact shadow at the base. Square 1:1 crop. No added text, watermarks or props.
 
-Use the prompt in your preferred image or video generator. The skill produces text only.
+Use the prompt in your preferred image generator. Send the result back to Codex for a visual check or text transcription. No extra setup is needed. With another assistant, you can configure your own vision or OCR tool.
 
 ## Install the skill
 
@@ -39,6 +39,7 @@ npx skills add QIUZHI27/Ecom-Prompt-Studio --all
 
 | Task | Example |
 | --- | --- |
+| Image review | Is the base of the mug cropped? Copy the label line by line and mark any unclear text. |
 | Product detail page | Revise only the panel showing the lid seam. Keep it closed because there’s no photo of the interior. |
 | SKU variants | Write a prompt for an ivory two-pack, one for a green three-pack and one overview showing one of each. |
 | Fashion video | Plan a six-second vertical try-on video. Keep the jacket cut and zipper placement consistent. |
@@ -56,9 +57,7 @@ python tools/batch.py run tools/batch.example.jsonl --results
 ```
 
 - **Corpus search** uses SQLite full-text indexing and supports existing JSONL data.
-- **Image checks** cover dimensions, white backgrounds and product coverage. Bind a review card to the exact image with SHA-256.
-- **Batch jobs** retry failures. Run `python tools/batch.py resume` after an interruption.
+- **Review cards** use SHA-256 to bind each review to the exact image.
+- **Batch jobs** run offline by default and retry failures. Run `python tools/batch.py resume` after an interruption.
 
-Image checks require Pillow. With `DEEPSEEK_API_KEY` set, individual checks send images to the vision service for OCR. Without a key, OCR is skipped. Batch jobs run offline by default.
-
-[CLI guide](https://github.com/QIUZHI27/Ecom-Prompt-Studio/blob/v3.1.0/README.en.md#toolchain) · [Evaluations](evals/README.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
+[CLI guide (Chinese)](tools/README.md) · [Evaluations](evals/README.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

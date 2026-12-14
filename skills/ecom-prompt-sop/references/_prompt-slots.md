@@ -47,7 +47,7 @@ python tools/compose_prompt.py slots.json --check         # 组装并跑反 AI �
 - `subject` 与 `constraints` 必填，缺一即拒绝组装。
 - `scene` / `details` / `usecase` 缺失时给警告，不阻断——有些图确实只需主体与边界。
 - 组装后自动跑 `slop_check`，error 级问题必须改完才能交付。
-- 平台给了就自动补该平台的比例与白底约束（取自 `platform-rules.md` 的机检映射）。
+- 平台给了就自动补该平台的比例与白底约束（取自 `_rules/platform.json`，参见 `directors/platform-rules.md` 的单图核对参考）。
 
 ## 一个成品长什么样
 

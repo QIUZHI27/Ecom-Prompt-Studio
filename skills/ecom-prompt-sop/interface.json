@@ -1,11 +1,11 @@
 {
   "schema": "ecom-prompt-studio/skill-interface@1",
   "name": "ecom-prompt-sop",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "updated_at": "2026-12-14",
   "note": "先按 SKILL.md 选路径，索引提供篇目信息。单独安装可运行 scripts/read_sop.py，tools/ 命令仅在完整仓库根目录运行。",
   "intent": {
-    "job_to_be_done": "按每个独立任务选原子或导演流程，执行适用规范，默认输出可直接使用的逐张、逐屏或逐镜提示词。",
+    "job_to_be_done": "仅看图、检查单图或识别文字时直接回答。提示词任务按原子或导演流程逐张、逐屏或逐镜交付。",
     "target_users": [
       "电商卖家与运营",
       "视觉设计师",
@@ -21,14 +21,15 @@
       "可直接投喂的完整中文提示词（逐张/逐屏）",
       "规划表（产物结构由 references/_output-contracts.md 规定）",
       "合规与真实性自查结论",
-      "不确定性标注（哪些是假设，哪些待补证）"
+      "不确定性标注（哪些是假设，哪些待补证）",
+      "按需提供商品图检查结果或逐行文字转录"
     ],
     "exclusions": [
       "纯文案撰写、商品标题、Listing SEO",
       "单纯抠图、修图、换背景、压缩图片",
       "翻译非图内对象（邮件、文章、合同）",
       "投放优化、店铺运营、销量分析",
-      "替用户直接出图（本项目只产提示词，不算图、不代付费用）",
+      "替用户直接出图或代付费用",
       "需要律师结论的法律判断"
     ]
   },
@@ -48,7 +49,8 @@
       "path": "director",
       "main_image": "references/directors/main-image.md",
       "detail_page": "references/directors/detail-page.md"
-    }
+    },
+    "image_review": "由 Codex 直接看图、检查画面并识别文字。仅要求检查或转录时跳过提示词流程。未经明确同意，不另发图片给第三方。"
   },
   "tools": [
     {
@@ -77,14 +79,9 @@
       "when": "提示词定稿前自检"
     },
     {
-      "command": "python tools/cli.py check-output <图片> --platform <平台> [--strict] [--require-review <评分卡> [--require-hash]]",
-      "returns": "JSON：白底、占比、比例、尺寸、文件大小、OCR 文字各检查项",
-      "when": "出图后机检，不过的图不交付"
-    },
-    {
       "command": "python tools/fidelity_score.py --template --image <图片>",
       "returns": "绑定 image_generated 和 image_sha256 的空白评分卡",
-      "when": "逐张复核前生成，检查时保留路径与摘要"
+      "when": "仅在用户要求生成带 SHA-256 的评分卡时使用"
     },
     {
       "command": "python tools/corpus.py search --query <关键词> --json [--db <数据库>]",
@@ -109,8 +106,8 @@
   "degradation": {
     "no_repo_tools": "用 scripts/read_sop.py 或直接读原文和输出契约。未执行检测的项目标待核。",
     "no_atoms_index": "若 _atoms/index.json 缺失，跑 python tools/atomize.py merge 重建（原子自带 source_text，索引可完全重算）。",
-    "no_pillow": "check_image / visual_audit 在无 Pillow 时只做结构检查，像素类检查标 skipped。skipped 不等于通过，不得当作已验收。",
-    "no_ocr": "OCR 不可用时图内文字项标 skipped，须人工核对文字与乱码，不得当作已通过。"
+    "no_vision": "无法查看图片时说明限制。非 Codex 用户可自行配置看图或文字识别工具。",
+    "uncertain": "看不清的文字、缺少实测依据的精确指标标待核，不推测或判通过。"
   },
   "references": {
     "atoms_index": "references/_atoms/index.json",

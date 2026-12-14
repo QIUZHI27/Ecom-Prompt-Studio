@@ -166,29 +166,15 @@
 
 例外：用户明确说"一次给全部"，或只要提示词不出图时，直接整批交付，但要在开头声明视觉系统尚未经过锚定验证。
 
-### 十三、反 AI 感与生成后机检
+### 十三、提示词自查与详情页复核
 
 **文字层**：提示词里不堆空洞词（8k / masterpiece / hyperrealistic / 极致 / 完美 / 震撼）。详情页的说服力来自信息层级与证据，不来自形容词。
 
-定稿前用一条命令跑完堆词、绝对化用语与平台规则：
-
-```bash
-python tools/cli.py validate-prompt --file prompt.txt --platform taobao   # 反 AI 感 + 规则引擎
-```
-
-**单独安装技能目录时不带脚本**：按本段清单人工过一遍——有没有堆词、有没有绝对化用语或未证实功效、平台是否禁文字、必填槽位是否齐全。
+定稿前核对绝对化用语、未经证实的功效、平台文字限制和必填信息。
 
 **视觉层**：规避八类 AI 痕迹——过度光滑材质、塑料感高光、完美对称、悬浮无投影、不可能成立的反射、过饱和、主体边缘光晕、文字状伪影。用正向描述替代，不要在边界句里堆负面词。
 
-**机检**：出图后跑一次尺寸与文字检查，长图按目标平台比例校验。
-
-```bash
-python tools/check_image.py out/page-01.png --platform taobao
-python tools/check_image.py out/aplus-hero.png --platform amazon-aplus
-python tools/cli.py check-output out/page-01.png --platform taobao   # 同上，经统一 CLI，输出 JSON
-```
-
-图内文字多，机检时用 DeepSeek 视觉模型逐行读出文字，核对错字与乱码；需设 `DEEPSEEK_API_KEY`，没配时脚本标 skipped 并提示人工逐字核对，不算通过。机检不过的页面不交付。
+**详情页复核**　由 Codex 直接查看成图，按屏逐行读取标题、卖点和参数，核对错字、乱码、数字与单位。提供了定稿文案时，逐项指出原文与成图的差异。长图小字不清时标出屏号和位置，按需索取局部原图。看不清的文字和无法实测的精确指标标「待核」。
 
 ## 输出格式
 
@@ -225,8 +211,6 @@ python tools/cli.py check-output out/page-01.png --platform taobao   # 同上，
 ## 参考
 
 - `tool-adaptation-detail-page.md`：生图工具适配指引（工具写法变体、中文文字渲染技巧、AI 标注要点、多轮编辑脚本）。用户指定生图工具、需要图内文字渲染方案或跨境标注提醒时读取。
-- `tools/check_image.py`（仓库内，技能单独安装时不带）：出图后机检尺寸、比例、文字，支持 `--fix` 自动补齐。
-- `tools/slop_check.py`（仓库内，同上）：提示词定稿前自查堆词、绝对化用语与 AI 痕迹特征。
 
 ## 边界转用
 

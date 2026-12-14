@@ -108,39 +108,15 @@
 
 确认前不写提示词。用户回复采用 / 修改 / 不采用哪些条目后，再进入规划；只有「可直接用」级能进画面文案，「仅类目教育」只能做品类解释，不能暗示本产品具备该特性。资料齐全时跳过本门，直接规划。
 
-### 九、反 AI 感与生成后机检
+### 九、提示词自查与主图复核
 
 **文字层**：提示词里不堆 SD 时代的空洞词（8k / 4k / masterpiece / best quality / hyperrealistic / ultra-detailed / 完美 / 极致 / 震撼）。现代模型不需要这些词，写了只会把成片推向塑料感；改用材质、光位、镜头与物理关系描述。
 
-定稿前用一条命令跑完堆词、绝对化用语与平台规则：
-
-```bash
-python tools/cli.py validate-prompt --file prompt.txt --platform amazon   # 反 AI 感 + 规则引擎
-```
-
-**单独安装技能目录时不带脚本**：按本段清单人工过一遍——有没有 8k/masterpiece 类堆词、有没有绝对化用语、平台是否禁文字、必填槽位是否齐全。
+定稿前核对绝对化用语、未经证实的功效、平台文字限制和必填信息。
 
 **视觉层**：主动规避八类 AI 痕迹——过度光滑的皮肤与材质、塑料感高光、完美对称、主体悬浮无投影、不可能成立的反射、过饱和、主体边缘光晕、文字状伪影。用正向描述替代（"哑光织物纹理可见纤维""产品底部自然接触影"），不要在边界句里堆负面词。
 
-**生成后机检**：出图后按目标平台跑一次机检，别靠肉眼判断。
-
-```bash
-python tools/check_image.py out/main-01.png --platform amazon        # 白底 / 占比 / 比例 / 尺寸 / 文字
-python tools/check_image.py out/main-01.png --platform amazon --fix  # 白底归一 + 比例补齐 + 放大
-python tools/cli.py check-output out/main-01.png --platform amazon   # 同上，经统一 CLI，输出 JSON
-```
-
-机检不过的图不上架。机检只覆盖可机检的子集（背景、占比、比例、分辨率、文件大小、OCR 文字），模特造型与 AI 标注义务仍需人工核对。
-
-**保真验收（机检管不了的那一项）**：机检能证明「几何对了」，证明不了「还是同一个产品」。要固化这项判断，用九问评分卡，结论由脚本算：
-
-```bash
-python tools/fidelity_score.py --template > card.json   # 出空白卡，填 answers 与 defects
-python tools/fidelity_score.py card.json                # 通过则 exit 0
-python tools/check_image.py out/main-01.png --platform amazon --require-review card.json  # 机检+保真一起过
-```
-
-评分卡问九个固定问题（保真五项：轮廓/颜色/材质/文字/部件；另加姿态、身份、瑕疵、比例）。**保真项答 `cannot_tell` 直接阻断通过**——看不清不等于没问题。八个否决码命中任一即不通过，与分数无关。一张卡只评一张图。
+**主图复核**　由 Codex 直接查看成图，核对背景、裁切、留白和额外叠字。对照实拍检查商品轮廓、颜色、材质、部件和标识，区分包装原字与新增文案。没有实拍时只报告画面可见问题。看不清的文字和无法实测的精确指标标「待核」。
 
 ## 输出格式
 
@@ -178,8 +154,6 @@ python tools/check_image.py out/main-01.png --platform amazon --require-review c
 
 - `platform-rules.md`：各平台首图规范与 AI 标注义务速查（比例 / 背景 / 文字 / 模特 / AI 标注基线）。目标平台规则不确定、需要核对硬性限制或标注义务时读取。
 - `tool-adaptation-main-image.md`：生图工具适配指引（各工具提示词写法变体、中文文字渲染技巧、多轮编辑脚本）。用户指定生图工具，或需要图内文字渲染、多轮修图建议时读取。
-- `tools/check_image.py`（仓库内，技能单独安装时不带）：出图后平台机检，白底纯度 / 主体占比 / 比例 / 分辨率 / 文件大小 / OCR 文字，支持 `--fix` 自动修正。
-- `tools/slop_check.py`（仓库内，同上）：提示词定稿前自查堆词、绝对化用语与 AI 痕迹特征。
 
 ## 边界转用
 

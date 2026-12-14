@@ -1,4 +1,4 @@
 interface:
   display_name: "电商视觉提示词工作室"
-  short_description: "按商品与任务选用规范，编写主图、详情页、SKU 和视频提示词"
+  short_description: "写主图、详情页、SKU 和视频提示词，检查商品图并识别图中文字"
   default_prompt: "请用 $ecom-prompt-sop 根据商品资料和目标平台，写出逐张可直接使用的主图提示词。"

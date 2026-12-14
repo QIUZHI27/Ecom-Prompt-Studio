@@ -32,6 +32,21 @@ class ReaderTests(unittest.TestCase):
             self.assertIn((REF / f"directors/{name}.md").read_text(encoding="utf-8"), result)
             self.assertIn((REF / "_brand-lock.md").read_text(encoding="utf-8"), result)
 
+    def test_native_image_review(self):
+        for key, mode in [("director-main", "main"), ("director-detail", "detail"), ("a26", "sku")]:
+            with self.subTest(key=key):
+                result = packet(key, [mode], True)
+                common = result.split("## 通用要求")[-1]
+                self.assertTrue("Codex" in common and "待核" in common)
+                self.assertTrue("文字" in common and "第三方" in common)
+        instructions = [ROOT / "SKILL.md", ROOT / "interface.json", REF / "_brand-lock.md",
+                        REF / "_output-contracts.md", *(REF / "directors").glob("*.md")]
+        for path in instructions:
+            with self.subTest(path=path.name):
+                content = path.read_text(encoding="utf-8")
+                for token in ("DEEPSEEK_API_KEY", "Pillow", "check_image.py", "check-output", "visual_audit.py"):
+                    self.assertFalse(token in content, f"{path.name} still references {token}")
+
     def test_combined_cli(self):
         args = [sys.executable, str(ROOT / "scripts/read_sop.py"), "a26", "sku", "detail",
                 "--also", "a25", "--also", "a26", "--series"]

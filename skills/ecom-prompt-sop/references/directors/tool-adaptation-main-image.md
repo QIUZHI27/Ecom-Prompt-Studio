@@ -52,23 +52,8 @@
 
 > **调用前必须取得用户授权**：本项目限制任何图片生成模型在调用前都要先说明用途与模型并取得同意；未获授权时不调用任何出图模型，只交付提示词文本。
 
-仓库不再内置命令行出图通道：2026-11-10 按用户指令移除 `tools/qwen_image.py`、`tools/run_loop.py` 与 `tools/IMAGE-GEN-AUTHORIZATION.md`，出图改走用户指定的外部通道。下节自查脚本对任意通道产出的图同样适用。
+## 六、提示词与成图自查
 
-## 六、产出前后两道自查
+定稿前删去空泛堆词、绝对化用语、虚假促销和缺少依据的功效宣称。
 
-提示词定稿后、出图之前先查文字层：
-
-```bash
-python tools/slop_check.py prompt.txt --strict
-```
-
-查 SD 时代堆词（8k / masterpiece / hyperrealistic）、绝对化用语、虚假促销、功效宣称与 AI 痕迹特征。error 必改；warn 逐条判断，有真实证据的可保留，但要在交付里说明依据。
-
-出图之后按目标平台机检：
-
-```bash
-python tools/check_image.py out/main-01.png --platform amazon
-python tools/check_image.py out/main-01.png --platform amazon --fix
-```
-
-机检覆盖白底纯度、主体占比、比例、分辨率、文件大小与图内文字；模特造型、AI 标注义务、货不对板只能人工核对。两个脚本都只在仓库里，单独安装技能目录时不带，按本文件与 `platform-rules.md` 对应章节的人工清单执行。
+用户提供成图后，由 Codex 按 `platform-rules.md` 直接检查背景、构图、商品细节和文字。看不清或缺少实测依据的项目标「待核」。

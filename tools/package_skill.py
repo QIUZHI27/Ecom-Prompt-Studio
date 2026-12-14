@@ -1,13 +1,8 @@
 # -*- coding: utf-8 -*-
-"""把仓库打成自包含技能包：解压即用，SKILL.md 里的脚本命令全都还能跑。
+"""按白名单打包完整工具包，保留 tools/ 和 skills/ 的相对位置。
 
-为什么需要它：技能安装是「拷目录」，而 tools/ 在仓库根、不在技能目录内，
-所以按 README 方式二装完，SKILL.md 里 15 处 tools/ 引用全部失效，只剩人工降级。
-竞品（feichanggege/ecommerce-visual-copywriting-skill）用同一招解决：白名单打 zip。
-
-本脚本出包时保持仓库结构——tools/ 与 skills/ 同级。这不是随便定的：
-check_image.py 用「脚本父目录/../skills/ecom-prompt-sop/references/_rules/platform.json」
-解析平台规则，两者同级路径才成立，所以工具链与技能必须一起走。
+技能可单独安装。完整包另含可选命令行工具、双语首页与命令手册。
+图片检测脚本从相邻的技能目录读取平台规则。
 
 不打进包的内容：.cache/（可从原子 source_text 重建）、memory/、docs/、AGENTS.md、
 tests、__pycache__、以及所有本机专属文件。白名单制，不在列表里的一律不进。
@@ -43,7 +38,7 @@ TOP = "Ecom-Prompt-Studio"
 SKILL = "skills/ecom-prompt-sop"
 REF = f"{SKILL}/references"
 REQUIRED_IN_ZIP = [
-    "README.md", "LICENSE", "CHANGELOG.md",
+    "README.md", "README.en.md", "tools/README.md", "LICENSE", "CHANGELOG.md",
     "evals/cases.json", "evals/check_cases.py", "evals/README.md",
     "tools/fixtures.json", "tools/trigger-cases.md", "tools/batch.example.jsonl",
     *(f"tools/{name}.py" for name in (
