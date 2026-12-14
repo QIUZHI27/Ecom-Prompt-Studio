@@ -26,7 +26,7 @@ python -X utf8 scripts/read_sop.py a26 sku --also a25 --series
 python tools/cli.py query-atom --category 杯壶 --output 主图 --action 生成   # 定位原子
 python tools/cli.py get-template --atom a21                                  # 一次取到模板+规则+清单
 python tools/cli.py find-rule --query 白底                                    # 反查规则出处
-python tools/cli.py validate-prompt --file p.txt --platform amazon           # 定稿前自查
+python tools/cli.py validate-prompt --file p.txt --slots slots.json --platform amazon           # 定稿前自查
 python tools/cli.py check-output out/main-01.png --platform amazon           # 出图后机检
 ```
 
@@ -75,9 +75,11 @@ npx skills add QIUZHI27/Ecom-Prompt-Studio --all
 python tools/cli.py query-atom --category 杯壶 --output 主图   # 定位原子，返回编号与依据
 python tools/cli.py get-template --atom a21                    # 取该原子的模板、规则、清单
 python tools/cli.py find-rule --query 白底                      # 按关键词或规则 id 查规则
-python tools/cli.py validate-prompt --file p.txt --platform amazon   # 反 AI 感与合规自查
+python tools/cli.py validate-prompt --file p.txt --slots slots.json --platform amazon   # 反 AI 感与合规自查
 python tools/cli.py check-output out/main-01.png --platform amazon   # 出图后平台机检
 ```
+
+只查自由文本时，运行 `python tools/cli.py validate-prompt --file p.txt`，或通过 UTF-8 管道传入文本。此时返回 `slop.issues` 和 `rules.skipped`。要校验平台、场景或品类，先用 `python tools/compose_prompt.py --template` 获取槽位模板，按实际内容填写并保存为 UTF-8 的 `slots.json`。传入 `--slots` 后可直接读取 `rules.issues`，平台按命令行、槽位文件、`generic` 的顺序选择。指定场景或品类却缺少槽位时会报错。
 
 仅安装技能时可用 scripts/read_sop.py。无 Python 时直接读取 source_text 和 references/_output-contracts.md。
 
@@ -166,7 +168,8 @@ atomize  compose  slop     check    visual   fix_stats
 | `tools/visual_audit.py` | 视觉验收：主体一致性（感知哈希 + 颜色直方图）与 AI 感启发式，只提示不判定 |
 | `tools/vlm_review.py` | 生成视觉复核单：启发式分只提示，结论由人给 |
 | `tools/fix_stats.py` | 从 manifest 统计每条修复句的真实生效率 |
-| `tools/corpus.py` | 正样本语料：录入、相似度检索、编译成 few-shot 范例段 |
+| `tools/corpus.py` | SQLite 事务存储、FTS5 全文检索、JSONL 迁移和 few-shot 范例 |
+| `tools/batch.py` | 持久化任务队列、失败重试、断点续跑和结果查询 |
 | `tools/fidelity_score.py` | 保真九问评分卡：agent 答固定九问，算分与八个否决码由脚本做；保真项答「看不清」直接阻断通过 |
 | `tools/brand_lock.py` | 品牌锁编译：把十个必锁字段编译成固定的提示词前缀，避免每张现编导致措辞漂移 |
 | `tools/package_skill.py` | 打自包含 zip：出包后解压实跑工具链校验，装完不会丢脚本 |
@@ -183,12 +186,18 @@ atomize  compose  slop     check    visual   fix_stats
 python tools/check_image.py out/main-01.png --platform amazon
 
 # 第二道：保真，agent 答九个固定问题，算分由脚本做
-python tools/fidelity_score.py --template > card.json   # 出空白卡，填 answers 与 defects
-python tools/fidelity_score.py card.json                # 通过则 exit 0
+python tools/fidelity_score.py --template --image out/main-01.png > card.json
+# 人工填写 answers 和 defects，保留 image_generated 和 image_sha256
+python tools/fidelity_score.py card.json --require-hash --json
+python tools/cli.py check-output out/main-01.png --platform amazon --require-review card.json --require-hash
 
-# 两道一起过才算可用
-python tools/check_image.py out/main-01.png --platform amazon --require-review card.json
+# 已经人工核对过原图的旧卡可另存为绑定卡
+python tools/fidelity_score.py old.json --bind-image out/main-01.png > bound.json
 ```
+
+`--template` 仍能生成空白卡。带 `--image` 时按文件原始字节计算 SHA-256。验收时，带哈希的卡始终核对文件内容，即使文件名相同、尺寸不变，重新编码或替换图片也需重新评分。旧卡仍可按原流程使用，报告中 `binding.status` 为 `legacy`，表示只核对了路径。加 `--require-hash` 可拒绝旧卡。绑定操作不会修改原卡，已有摘要不符时拒绝重新绑定。旧卡迁移前请先确认图片与当初评分时一致，事后计算摘要无法证明历史内容。
+
+一次 `--require-review` 只验一张图。路径以执行命令时的工作目录为准。自动放行建议同时加 `--strict`，警告和跳过的检查都会返回非零退出码。未配置视觉服务时，文字项为 `skipped`，需要人工核对。
 
 机检能证明「白底、占比、比例、尺寸都对」，证明不了「还是同一个产品」。反过来，保真评分卡看不见白底纯度不达标。所以两道都要过。
 
@@ -208,9 +217,58 @@ python tools/check_image.py out/main-01.png --platform amazon --require-review c
 python tools/package_skill.py --verify
 ```
 
-出 `dist/Ecom-Prompt-Studio.zip`，解压后 `tools/` 与 `skills/` 同级，`SKILL.md` 里的命令直接可跑。`--verify` 会解压到临时目录实跑 lint、原子校验与各脚本自检，任何一步失败即不出包。
+出 `dist/Ecom-Prompt-Studio.zip`，解压后 `tools/` 与 `skills/` 同级，`SKILL.md` 里的命令直接可跑。`--verify` 会解压到临时目录实跑 lint、原子校验与各脚本自检，验证通过后才替换目标 ZIP，失败保留已有包。清单包含当前 `entries.jsonl`，分享前请检查语料中是否有私有内容。
+
+## SQLite 语料与全文检索
+
+原有 `add`、`list`、`search`、`fewshot` 命令保持可用。首次访问时在 `references/_corpus/` 下自动建立 `.entries.sqlite3`，导入现有 JSONL。FTS5 按中文单字、双字和英文词检索标题、标签与正文，再沿用原规则排序。缺少 FTS5 的环境仍可使用默认 JSONL 读写。独立库和重建命令需要 SQLite FTS5。
+
+```bash
+python tools/corpus.py search --query "保温杯 白底" -n 3 --json
+python tools/corpus.py fewshot --query "折叠露营椅" -n 2
+python tools/corpus.py reindex
+python tools/corpus.py export-jsonl --last-good > recovered.jsonl
+
+# 独立库只需导入一次，可在 import-jsonl 后指定其他 JSONL 路径
+python tools/corpus.py --db out/private.sqlite3 import-jsonl
+python tools/corpus.py --db out/private.sqlite3 add --title "白底主图" --prompt-file p.txt --score 8
+python tools/corpus.py --db out/private.sqlite3 search --query "白底" --json
+python tools/corpus.py --db out/private.sqlite3 export-jsonl > exported.jsonl
+```
+
+- 默认模式兼容原 JSONL 和原打包流程，每次录入同步更新 JSONL。外部编辑按文件标识、大小和修改时间检测。保留这些属性的编辑需运行 `reindex`。同步时不要同时用编辑器改写文件。
+- 使用 `--db` 可独立存储，新增只写数据库，适合频繁写入。导入保留 ID、原顺序和额外字段。重复 ID 或非法数据会使整次导入回滚。独立库不会被打进 ZIP。
+- JSONL 损坏时，先将 `--last-good` 的结果保存到新文件核对。不要把命令输出重定向到输入文件。SQLite 与 JSONL 属于两个文件，替换成功后若进程意外退出，下次访问会根据 JSONL 重新同步。
+
+## 批量任务、失败重试与断点续跑
+
+先用包内示例离线试跑。默认数据库为仓库根目录的 `out/batch.sqlite3`，可在每条命令使用相同的 `--db` 指定独立队列。
+
+```bash
+python tools/batch.py enqueue tools/batch.example.jsonl
+python tools/batch.py run --limit 1
+python tools/batch.py status --results
+python tools/batch.py resume
+python tools/batch.py resume --retry-failed
+```
+
+也可用 `python tools/batch.py run tasks.jsonl --db out/sku.sqlite3 --results` 一步入队并执行。清单接受 JSON 数组或 JSONL。下例中的文件路径相对清单所在目录，评分卡中的相对图片路径也按该目录解析。
+
+```jsonl
+{"id":"cup-compose-v1","command":"compose-prompt","args":["slots.json","--check","--rules","--platform","amazon"]}
+{"id":"cup-text-v1","command":"validate-prompt","args":["--file","prompt.txt","--slots","slots.json"],"max_attempts":2,"retry_delay":1,"timeout":30}
+{"id":"cup-image-v1","command":"check-output","args":["cup.png","--platform","amazon","--require-review","card.json","--require-hash"],"max_attempts":1}
+```
+
+- 可用命令包括 `query-atom`、`get-template`、`find-rule`、`validate-prompt`、`check-output`、`compose-prompt`、`score-card`。各任务独立，结果保存在队列数据库，`status --results` 可取回报告和尝试历史。任务参数与报告可能含业务信息，数据库请保存在本机。
+- 同一队列一次只允许一个执行器。相同 ID 和参数重复提交不会重新执行。相同 ID 对应不同参数会拒绝整次提交。输入内容变化后，请用新 ID 重新验收。已成功任务不会因同路径文件变化而自动重做。
+- `max_attempts` 包含首次，默认 3 次，可设 1–20。`retry_delay` 默认为 1 秒，可设 0–300 秒，失败后指数退避，上限 300 秒。`timeout` 默认 180 秒，可设 1–3600 秒。非零退出、超时和无效报告都会重试。确定性校验失败建议设为 1 次，修复输入后执行 `resume --retry-failed`。
+- `--limit` 限制本次尝试次数。Ctrl+C 或执行器退出后运行 `resume`。成功任务会跳过，未提交结果的任务会重做。运行返回 1 表示有任务耗尽尝试次数，2 表示清单、数据库或执行锁异常。限制次数后需检查 `counts` 中是否还有 `pending` 或 `retry`。
+- 队列默认禁用在线 OCR。若需启用，在当次 `run` 或 `resume` 加 `--allow-ocr` 并配置凭据。重试或意外中断恢复可能重复请求并产生费用。严格模式离线时会因 OCR 跳过而失败。
 
 ## 判据规则与语料
+
+`corpus.py add` 在本机用文件锁串行写入，最多等 10 秒。发现损坏记录或重复编号会报告行号并停止写入，请先备份并修复该行。检索须命中标题、标签或正文，平台、品类和人工评分只影响排序。无匹配返回 1，输入或存储错误返回 2。
 
 SOP 给的是「方法」，下面几样给的是「判据与范例」：
 
@@ -248,6 +306,8 @@ SOP 给的是「方法」，下面几样给的是「判据与范例」：
 
 ```bash
 python tools/lint_skills.py
+python -X utf8 evals/test_backend.py                         # 在临时副本中验证工具链
+python -X utf8 evals/test_storage_queue.py                   # SQLite、SHA-256 和队列
 python evals/check_cases.py
 python tools/gen_fixtures.py --verify                          # 机检失败夹具
 python evals/real_trigger.py --dry-run                         # 看真实评测会跑哪些用例

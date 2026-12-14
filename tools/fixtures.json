@@ -28,7 +28,7 @@
       ],
       "expect_pass": [
         "ratio",
-        "pixels"
+        "size"
       ]
     },
     {

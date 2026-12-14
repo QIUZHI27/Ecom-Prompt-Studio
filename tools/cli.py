@@ -5,21 +5,23 @@
 _atoms/aNN.json、从 templates 挑一个，全靠模型自觉，任一步错就取错。这里把四步压成
 一条命令，输出 JSON，供人或任意 agent 直接消费。
 
-四个子命令都是现有脚本与索引的薄包装，不引入新判据：
+五个子命令都是现有脚本与索引的薄包装，不引入新判据：
   query-atom       按品类/产物/动作定位原子（读 index.json，不做语义猜测）
   get-template     取原子里的模板 + 该原子的规则、清单、占位符
+  find-rule        按 id 或正文检索规则
   validate-prompt  跑 slop_check，可选按平台/场景/品类跑 rules_engine
   check-output     跑 check_image 做平台机检
 
 用法：
   python tools/cli.py query-atom --category 杯壶 --output 主图
   python tools/cli.py get-template --atom a21 --index 0
-  python tools/cli.py validate-prompt --file prompt.txt --platform amazon
+  python tools/cli.py validate-prompt --file prompt.txt --slots slots.json --platform amazon
   python tools/cli.py check-output out/main-01.png --platform amazon --strict
   python tools/cli.py --selftest
 """
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -27,6 +29,14 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if __package__:
+    from . import rules_engine, slop_check
+else:
+    if sys.flags.isolated:
+        sys.path.insert(0, str(HERE))
+    import rules_engine
+    import slop_check
+
 REPO_ROOT = HERE.parent
 SOP_DIR = REPO_ROOT / "skills" / "ecom-prompt-sop"
 ATOM_DIR = SOP_DIR / "references" / "_atoms"
@@ -65,6 +75,8 @@ def _score(atom, category, output, action, text):
         for ch in text:
             if ch.strip() and ch in hay:
                 score += 1
+                if score >= 90:
+                    break
     return min(score, 90)
 
 
@@ -73,17 +85,19 @@ def query_atom(args):
     if not atoms:
         return {"error": "原子索引缺失，先跑 python tools/atomize.py merge"}
 
+    terms = tuple((value or "").strip() for value in (args.category, args.output, args.action, args.text))
+    if not any(terms):
+        return {"error": "请提供品类、产物、动作或查询文本"}
     scored = []
     for a in atoms:
-        s = _score(a, (args.category or "").strip(), (args.output or "").strip(),
-                   (args.action or "").strip(), (args.text or "").strip())
+        s = _score(a, *terms)
         if s > 0:
             scored.append((s, a))
     scored.sort(key=lambda x: -x[0])
 
     if not scored:
         return {
-            "hits": [],
+            "hits": [], "total_matched": 0,
             "note": "没有原子命中。检查品类是否在 34 篇覆盖范围内，或改用通用篇（a01/a02/a03）。",
         }
 
@@ -131,10 +145,11 @@ def get_template(args):
     }
 
 
-def _run_script(script, argv, timeout=60):
+def _run_script(script, argv, timeout=60, *, offline=False):
     try:
         p = subprocess.run(
-            [sys.executable, str(HERE / script)] + argv,
+            [sys.executable, "-X", "utf8", str(HERE / script)] + argv,
+            env={**os.environ, "DEEPSEEK_API_KEY": ""} if offline else None,
             capture_output=True, text=True, encoding="utf-8", timeout=timeout,
         )
         return {"exit": p.returncode, "stdout": (p.stdout or "").strip(), "stderr": (p.stderr or "").strip()}
@@ -145,45 +160,56 @@ def _run_script(script, argv, timeout=60):
 
 
 def validate_prompt(args):
-    # --file 优先；省略则从 stdin 读（管道或 heredoc 都能用），与 --help 的承诺一致。
+    if args.slots is not None and not args.slots.strip():
+        return {"error": "--slots 路径不能为空"}
+    if not args.slots and (args.scenario or args.category):
+        return {"error": "--scenario 和 --category 需要提供 --slots 才能校验"}
     if args.file:
-        prompt = Path(args.file).read_text(encoding="utf-8")
-    elif not sys.stdin.isatty():
-        prompt = sys.stdin.read()
+        prompt = Path(args.file).read_text(encoding="utf-8-sig")
     else:
-        prompt = ""
-    if not (prompt or "").strip():
+        prompt = "" if not sys.stdin or sys.stdin.isatty() else sys.stdin.read().removeprefix("\ufeff")
+    if not prompt.strip():
         return {"error": "缺少提示词：用 --file 指定文件，或从 stdin 管道传入"}
 
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
-        f.write(prompt)
-        tmp = f.name
-
-    try:
-        out = {"slop": _run_script("slop_check.py", [tmp, "--json"])}
-        if args.platform and args.slots:
-            # 规则引擎校验的是槽位而不是自由文本，两个都给了才跑
-            out["rules"] = _run_script("rules_engine.py", [
-                "--check", args.slots, "--platform", args.platform,
-                *(["--scenario", args.scenario] if args.scenario else []),
-                *(["--category", args.category] if args.category else []),
-            ])
-        elif args.platform:
-            out["rules"] = {"skipped": "未提供 --slots，跳过规则引擎（它校验槽位而非自由文本）"}
-        else:
-            out["rules"] = {"skipped": "未提供 --platform，跳过规则引擎"}
-        return out
-    finally:
-        Path(tmp).unlink(missing_ok=True)
+    report = slop_check.report(args.file or "<stdin>", prompt)
+    # 保留原 exit/stdout/stderr 供已有调用方使用，新增结构化结果供 agent 直接读取。
+    out = {"slop": {
+        "exit": int(bool(report["counts"]["error"])), "stderr": "",
+        "stdout": json.dumps([report], ensure_ascii=False, indent=2),
+        "issues": report["issues"], "counts": report["counts"],
+    }}
+    if args.slots:
+        slots = json.loads(Path(args.slots).read_text(encoding="utf-8-sig"))
+        rules_engine.check_shape(slots)
+        platform = args.platform or slots.get("platform") or "generic"
+        issues = rules_engine.validate(slots, rules_engine.load_rules(), platform, args.scenario, args.category)
+        out["rules"] = {
+            "exit": int(any(i["level"] == "error" for i in issues)), "stderr": "",
+            "stdout": rules_engine.format_issues(issues).strip(), "issues": issues, "platform": platform,
+        }
+    else:
+        out["rules"] = {"skipped": "未提供 --slots，只检查自由文本"}
+    return out
 
 
 def check_output(args):
-    if not Path(args.image).exists():
+    if not Path(args.image).is_file():
         return {"error": f"图片不存在：{args.image}"}
     argv = [args.image, "--platform", args.platform, "--json"]
     if args.strict:
         argv.append("--strict")
-    return _run_script("check_image.py", argv, timeout=120)
+    if getattr(args, "require_hash", False):
+        if not args.require_review:
+            return {"error": "--require-hash 需要同时提供 --require-review"}
+        argv.append("--require-hash")
+    if getattr(args, "require_review", None):
+        argv.extend(["--require-review", args.require_review])
+    result = _run_script("check_image.py", argv, timeout=120)
+    if result["stdout"]:
+        result["report"] = json.loads(result["stdout"])
+    elif result["exit"] == 0:
+        return {"error": "图片检查没有返回结果"}
+    return result
 
 
 def find_rule(args):
@@ -191,7 +217,7 @@ def find_rule(args):
 
     规则全文只在原子里存一份，rules.json 只做定位——这里按 id 回原子取正文。
     """
-    if not args.query:
+    if not args.query.strip():
         return {"error": "缺少 --query（关键词或规则 id）"}
 
     path = ATOM_DIR / "rules.json"
@@ -200,40 +226,44 @@ def find_rule(args):
 
     items = json.loads(path.read_text(encoding="utf-8")).get("items") or []
     q = args.query.strip()
-    hits = [r for r in items if q in r["id"]] if q.startswith("a") and ".r" in q else items
-
-    if not (q.startswith("a") and ".r" in q):
-        # 关键词模式：回原子取正文后匹配，而不是只匹配索引字段
-        found = []
-        cache = {}
-        for r in items:
-            aid = r["atom"]
-            if aid not in cache:
-                ap = ATOM_DIR / f"{aid}.json"
-                cache[aid] = json.loads(ap.read_text(encoding="utf-8")) if ap.exists() else {}
-            text = next((x["text"] for x in cache[aid].get("rules") or [] if x["id"] == r["id"]), "")
-            if q in text:
-                found.append({**r, "text": text})
-        hits = found
-
-    out = []
-    for r in hits[: args.limit]:
+    by_id = bool(re.fullmatch(r"a[0-9]{2}\.r[0-9a-f]*(?:-[0-9]+)?", q))
+    cache, out, total = {}, [], 0
+    for r in items:
+        if by_id and not r["id"].startswith(q):
+            continue
+        if by_id and len(out) >= args.limit:
+            total += 1
+            continue
         aid = r["atom"]
-        ap = ATOM_DIR / f"{aid}.json"
-        text = r.get("text")
-        if text is None and ap.exists():
-            atom = json.loads(ap.read_text(encoding="utf-8"))
-            text = next((x["text"] for x in atom.get("rules") or [] if x["id"] == r["id"]), "")
+        if not re.fullmatch(r"a[0-9]{2}", aid):
+            raise ValueError(f"规则索引原子编号不合法：{aid}")
+        if aid not in cache:
+            atom = json.loads((ATOM_DIR / f"{aid}.json").read_text(encoding="utf-8"))
+            cache[aid] = {rule["id"]: rule["text"] for rule in atom["rules"]}
+        text = cache[aid].get(r["id"])
+        if not text:
+            raise ValueError(f"规则索引与原子不一致：{r['id']}，请运行 atomize.py check")
+        if not by_id and q not in text:
+            continue
+        total += 1
+        if len(out) >= args.limit:
+            continue
         out.append({
             "id": r["id"], "atom": aid, "atom_title": r.get("title"),
             "line": r.get("line"), "stations": r.get("stations"),
             "categories": r.get("categories"), "text": text,
         })
-    return {"query": q, "hits": out, "total_matched": len(hits)}
+    return {"query": q, "hits": out, "total_matched": total}
+
+
+class JsonParser(argparse.ArgumentParser):
+    def error(self, message):
+        print(json.dumps({"error": message}, ensure_ascii=False))
+        self.exit(2)
 
 
 def build_parser():
-    ap = argparse.ArgumentParser(
+    ap = JsonParser(
         prog="cli.py",
         description="电商提示词工作台 CLI：原子检索 / 取模板 / 提示词校验 / 出图机检",
     )
@@ -263,7 +293,9 @@ def build_parser():
     p = sub.add_parser("check-output", help="出图后平台机检")
     p.add_argument("image", help="图片路径")
     p.add_argument("--platform", required=True, help="平台 id，如 amazon、taobao、tmall")
-    p.add_argument("--strict", action="store_true", help="严格模式：警告也算失败")
+    p.add_argument("--strict", action="store_true", help="严格模式：警告或跳过检查也算失败")
+    p.add_argument("--require-hash", action="store_true", help="要求评分卡绑定图片 SHA-256")
+    p.add_argument("--require-review", metavar="评分卡", help="要求单张图片通过保真评分")
     p.set_defaults(func=check_output)
 
     p = sub.add_parser("find-rule", help="按关键词或规则 id 查规则全文与所属原子")
@@ -298,16 +330,13 @@ def selftest():
     if not miss.get("error"):
         fails.append("不存在的原子应返回 error")
 
-    # validate-prompt 必须走真实入口：--file 与 stdin 两条路都得通。
-    # 这两条曾整体坏掉（args.prompt 不存在 → AttributeError），而 selftest 用
-    # 手工 Namespace 传参把它盖住了，所以这里改成落文件 + 子进程实跑。
+    # 文件输入与退出码，stdin 另由 evals/test_backend.py 覆盖。
     with tempfile.TemporaryDirectory() as td:
         probe = Path(td) / "p.txt"
         probe.write_text("8k masterpiece 极致完美的保温杯主图", encoding="utf-8")
         v = validate_prompt(argparse.Namespace(file=str(probe), platform=None, scenario=None,
                                               category=None, slots=None))
-        stdout = (v["slop"].get("stdout") or "")
-        if "空洞堆词" not in stdout and '"warn": 4' not in stdout.replace(",", "").replace(" ", ""):
+        if not any(i["category"] == "空洞堆词" for i in v["slop"]["issues"]):
             fails.append("堆词提示词应被 slop_check 报出空洞堆词")
 
         # 退出码必须传递子脚本结论：绝对化用语是 error，CLI 整体必须非零
@@ -324,8 +353,9 @@ def selftest():
         with tempfile.TemporaryDirectory() as td:
             grey = Path(td) / "grey.png"
             Image.new("RGB", (1200, 1200), (208, 208, 208)).save(grey)
-            rc = main(["check-output", str(grey), "--platform", "amazon"])
-            if rc == 0:
+            result = _run_script("cli.py", ["check-output", str(grey), "--platform", "amazon"],
+                                 offline=True)
+            if result["exit"] != 1 or json.loads(result["stdout"]).get("exit") != 1:
                 fails.append("灰底图机检应让 CLI 返回非零退出码（假绿，顶层 exit 未传递）")
     except ImportError:
         pass  # 无 Pillow 时跳过这项；check_image 自己会标 skipped 并返回 2
@@ -353,11 +383,16 @@ def selftest():
 
 
 def main(argv=None):
-    if "--selftest" in (argv if argv is not None else sys.argv):
+    if (argv if argv is not None else sys.argv[1:]) == ["--selftest"]:
         return selftest()
 
     args = build_parser().parse_args(argv)
-    result = args.func(args)
+    try:
+        if getattr(args, "limit", 1) < 1:
+            raise ValueError("--limit 必须是正整数")
+        result = args.func(args)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        result = {"error": f"{args.cmd} 失败：{exc}"}
     print(json.dumps(result, ensure_ascii=False, indent=2))
     # 退出码必须反映真实结论，否则调用方（CI / agent）会把「检查发现问题」当成通过。
     # 两种返回形态都要覆盖：
@@ -375,4 +410,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    if sys.stdout and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8")
+    if sys.stdin and not sys.stdin.isatty():
+        sys.stdin.reconfigure(encoding="utf-8")
     sys.exit(main())

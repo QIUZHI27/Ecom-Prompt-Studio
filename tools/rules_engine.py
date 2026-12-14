@@ -61,23 +61,42 @@ def occurs_positively(text, word):
 def load_rules(dirpath=None):
     base = Path(dirpath) if dirpath else RULES_DIR
     rules = {}
-    for name in ["platform", "category", "scenario"]:
+    for name, key in (("platform", "platforms"), ("category", "categories"), ("scenario", "scenarios")):
         p = base / f"{name}.json"
         if not p.exists():
             raise FileNotFoundError(f"规则文件缺失：{p}")
-        rules[name] = json.loads(p.read_text(encoding="utf-8"))
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
+        entries = data.get(key) if isinstance(data, dict) else None
+        if not isinstance(entries, dict) or not entries or not all(isinstance(v, dict) for v in entries.values()):
+            raise ValueError(f"{p} 缺少有效的 {key} 规则")
+        rules[name] = data
     return rules
 
 
+TEXT_SLOTS = ("lock", "style_lock", "scene", "subject", "details", "usecase", "constraints")
+
+
+def check_shape(slots):
+    if not isinstance(slots, dict):
+        raise ValueError("槽位必须是 JSON 对象")
+    for key in TEXT_SLOTS:
+        value = slots.get(key)
+        if value is None or isinstance(value, str):
+            continue
+        if not isinstance(value, (list, tuple)) or not all(isinstance(x, str) for x in value):
+            raise ValueError(f"槽位 {key} 必须是字符串或字符串数组")
+    if slots.get("platform") is not None and not isinstance(slots["platform"], str):
+        raise ValueError("platform 必须是字符串")
+
+
+def as_text(value):
+    if isinstance(value, (list, tuple)):
+        return "；".join(v.strip() for v in value if v.strip())
+    return (value or "").strip()
+
+
 def all_text(slots):
-    parts = []
-    for k in ["lock", "style_lock", "scene", "subject", "details", "usecase", "constraints"]:
-        v = slots.get(k)
-        if isinstance(v, (list, tuple)):
-            parts.extend(str(x) for x in v)
-        elif v:
-            parts.append(str(v))
-    return "\n".join(parts)
+    return "\n".join(as_text(slots.get(k)) for k in TEXT_SLOTS)
 
 
 def guess_category(text, rules):
@@ -92,6 +111,7 @@ def guess_category(text, rules):
 
 def validate(slots, rules, platform="generic", scenario=None, category=None):
     """返回问题列表。level=error 会阻止交付，warn 需人工判断。"""
+    check_shape(slots)
     issues = []
 
     def add(level, cid, detail, hint=""):
@@ -102,8 +122,8 @@ def validate(slots, rules, platform="generic", scenario=None, category=None):
         add("error", "platform", f"未知平台 {platform}", "用 --list platform 查看可用值")
 
     text = all_text(slots)
-    scene = str(slots.get("scene") or "")
-    detail = str(slots.get("details") or "")
+    scene = as_text(slots.get("scene"))
+    detail = as_text(slots.get("details"))
 
     # 场景必填槽位
     if scenario:
@@ -112,17 +132,17 @@ def validate(slots, rules, platform="generic", scenario=None, category=None):
             add("error", "scenario", f"未知场景 {scenario}", "用 --list scenario 查看可用值")
         else:
             for slot in sc.get("slot_required", []):
-                if not str(slots.get(slot) or "").strip():
+                if not as_text(slots.get(slot)):
                     add("error", "slot", f"场景「{scenario}」要求槽位 {slot}，当前为空", "补上该槽位或用 --inject 看去哪补")
             for word in sc.get("forbid", []):
                 if occurs_positively(text, word):
                     add("warn", "scene-forbid", f"场景「{scenario}」禁止「{word}」，但槽位里出现了", "确认是否真的需要；首图类禁项通常不能保留")
             if sc.get("text_allowed") is False:
                 for hint in TEXT_HINTS:
-                    if occurs_positively(detail + str(slots.get("usecase") or ""), hint):
+                    if occurs_positively(detail + "\n" + as_text(slots.get("usecase")), hint):
                         add("warn", "text", f"场景「{scenario}」不允许图内文字，槽位里出现「{hint}」", "文字挪到辅图或详情页")
                         break
-            if sc.get("min_info_blocks") and len([1 for k in ("details", "usecase") if str(slots.get(k) or "").strip()]) < 2:
+            if sc.get("min_info_blocks") and len([1 for k in ("details", "usecase") if as_text(slots.get(k))]) < 2:
                 add("warn", "density", f"场景「{scenario}」要求至少 {sc['min_info_blocks']} 个信息层级，details 与 usecase 至少都要写", "补信息模块或改场景")
 
     # 平台白底 vs 场景描述
@@ -152,7 +172,7 @@ def validate(slots, rules, platform="generic", scenario=None, category=None):
                     add("warn", "evidence", f"提到「{need}」但没有占位或证据标注", "改成「待补充" + need + "」或提供真实数据")
 
     # 兜底：空白整体
-    if not str(slots.get("subject") or "").strip():
+    if not as_text(slots.get("subject")):
         add("error", "subject", "subject 槽位为空", "画面必须有产品主体")
 
     return issues
@@ -160,6 +180,7 @@ def validate(slots, rules, platform="generic", scenario=None, category=None):
 
 def inject(slots, rules, platform="generic", scenario=None):
     """按规则补默认约束，返回新 slots 与补充说明。"""
+    check_shape(slots)
     out = dict(slots)
     notes = []
     pf = rules["platform"]["platforms"].get(platform) or {}
@@ -236,14 +257,24 @@ def selftest():
     return 0
 
 
+def format_issues(issues):
+    lines = []
+    for i in issues:
+        lines.append(f"  {i['level'].upper():5} [{i['id']}] {i['detail']}")
+        if i.get("hint"):
+            lines.append(f"        → {i['hint']}")
+    return "\n".join(lines) or "未发现问题"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="判据规则引擎")
-    ap.add_argument("--check", metavar="SLOTS_JSON", help="校验槽位文件")
-    ap.add_argument("--inject", metavar="SLOTS_JSON", help="按规则补约束并输出槽位")
-    ap.add_argument("--platform", default="generic")
+    operation = ap.add_mutually_exclusive_group()
+    operation.add_argument("--check", metavar="SLOTS_JSON", help="校验槽位文件")
+    operation.add_argument("--inject", metavar="SLOTS_JSON", help="按规则补约束并输出槽位")
+    ap.add_argument("--platform")
     ap.add_argument("--scenario")
     ap.add_argument("--category")
-    ap.add_argument("--list", choices=["platform", "category", "scenario"], help="列出可用值")
+    operation.add_argument("--list", choices=["platform", "category", "scenario"], help="列出可用值")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
@@ -253,7 +284,7 @@ def main(argv=None):
 
     try:
         rules = load_rules()
-    except (FileNotFoundError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:
         print(f"规则加载失败：{e}", file=sys.stderr)
         return 2
 
@@ -271,11 +302,19 @@ def main(argv=None):
 
     try:
         slots = json.loads(Path(target).read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError) as e:
+        check_shape(slots)
+        args.platform = args.platform or slots.get("platform") or "generic"
+    except (OSError, ValueError) as e:
         print(f"槽位读取失败：{e}", file=sys.stderr)
         return 2
 
     if args.inject:
+        if args.platform not in rules["platform"]["platforms"]:
+            print(f"未知平台 {args.platform}", file=sys.stderr)
+            return 2
+        if args.scenario and args.scenario not in rules["scenario"]["scenarios"]:
+            print(f"未知场景 {args.scenario}", file=sys.stderr)
+            return 2
         out, notes = inject(slots, rules, args.platform, args.scenario)
         if args.json:
             print(json.dumps({"slots": out, "notes": notes}, ensure_ascii=False, indent=2))
@@ -286,15 +325,7 @@ def main(argv=None):
         return 0
 
     issues = validate(slots, rules, args.platform, args.scenario, args.category)
-    if args.json:
-        print(json.dumps(issues, ensure_ascii=False, indent=2))
-    else:
-        if not issues:
-            print("未发现问题")
-        for i in issues:
-            print(f"  {i['level'].upper():5} [{i['id']}] {i['detail']}")
-            if i.get("hint"):
-                print(f"        → {i['hint']}")
+    print(json.dumps(issues, ensure_ascii=False, indent=2) if args.json else format_issues(issues))
     return 1 if any(i["level"] == "error" for i in issues) else 0
 
 

@@ -8,12 +8,12 @@
 占位符收成变量清单——之后无论是路由、组装、校验还是评测，都不用再读整篇。
 
 原子是自包含的：每个 aNN.json 里带 `source_text`（完整内容），所以一个文件就够了——
-模板、规则、清单、上下文全都在里面，`check` 也只校验原子内部是否自洽。
+模板、规则、清单、上下文全都在里面，`check` 还会校验两个派生索引。
 
 子命令：
   summary  输出紧凑摘要，供人写语义层（task / tags）
-  merge    机械层 + _index.json + semantic.json → _atoms/aNN.json 与 index.json
-  check    自包含校验：看原子内部是否自洽
+  merge    source_text + _index.json + semantic.json → _atoms/aNN.json 与 index.json
+  check    从原文重算字段并核对索引
   restore  把原子的完整内容导出成可读文本（默认 .tmp/export）
   extract  已停用：索引不再带文件路径，机械层与原子均就位。保留代码仅作历史参考。
 
@@ -32,9 +32,16 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if __package__:
+    from .storage import write_text_atomic
+else:
+    if sys.flags.isolated:
+        sys.path.insert(0, str(HERE))
+    from storage import write_text_atomic
+
 REF_ROOT = HERE.parent / "skills" / "ecom-prompt-sop" / "references"
 ATOM_DIR = REF_ROOT / "_atoms"
-# 机械层是 merge 的中间产物，能从原子的 source_text 100% 重建（34/34 已实证），
+# 机械层仅供 summary 使用，能从原子的 source_text 100% 重建（34/34 已实证），
 # 所以不随技能分发、不进版本库：放仓库根 .cache/，已在 .gitignore 内。
 MECH_DIR = HERE.parent / ".cache" / "_atoms_mech"
 INDEX_JSON = REF_ROOT / "_index.json"
@@ -272,19 +279,6 @@ def rebuild_mech():
     return built, missing
 
 
-def ensure_mech():
-    """机械层缺失时自动重建，不让 merge 因为缓存被清而失败。"""
-    items = load_index()
-    if all((MECH_DIR / f"{atom_id(i)}.json").exists() for i in range(1, len(items) + 1)):
-        return True
-    built, missing = rebuild_mech()
-    if missing:
-        print(f"机械层重建失败，缺 source_text 的原子：{', '.join(missing)}", file=sys.stderr)
-        return False
-    print(f"机械层缓存缺失，已从 source_text 重建 {built} 个（缓存目录 {MECH_DIR}）")
-    return True
-
-
 def cmd_extract(_args):
     """已停用：索引不再带文件路径，机械层与原子均已就位。"""
     items = load_index()
@@ -312,7 +306,10 @@ def cmd_extract(_args):
 
 
 def cmd_summary(_args):
-    ensure_mech()
+    _, missing = rebuild_mech()
+    if missing:
+        print(f"缺原文：{missing}", file=sys.stderr)
+        return 1
     items = load_index()
     for i, item in enumerate(items, 1):
         p = MECH_DIR / f"{atom_id(i)}.json"
@@ -330,22 +327,26 @@ def cmd_summary(_args):
     return 0
 
 
-def cmd_merge(_args):
-    if not ensure_mech():
-        return 1
+def _derive():
+    """始终从当前原文重算。先构造全部结果，任一输入有误时不写入。"""
     items = load_index()
-    semantic = {}
-    if SEMANTIC_JSON.exists():
-        semantic = json.loads(SEMANTIC_JSON.read_text(encoding="utf-8")).get("items", {})
-    summary = []
+    semantic = json.loads(SEMANTIC_JSON.read_text(encoding="utf-8"))["items"]
+    expected_ids = {atom_id(i) for i in range(1, len(items) + 1)}
+    actual_ids = {p.stem for p in ATOM_DIR.glob("a[0-9][0-9].json")}
+    if not items or expected_ids != actual_ids or set(semantic) != expected_ids:
+        raise ValueError("篇目索引、原子文件和 semantic.json 的编号不一致")
+    outputs, summary, flat = {}, [], []
     for i, item in enumerate(items, 1):
         aid = atom_id(i)
-        mp = MECH_DIR / f"{aid}.json"
-        if not mp.exists():
-            print(f"{aid} 缺少机械层，先跑 extract", file=sys.stderr)
-            return 1
-        m = json.loads(mp.read_text(encoding="utf-8"))
-        sem = semantic.get(aid, {})
+        path = ATOM_DIR / f"{aid}.json"
+        original = json.loads(path.read_text(encoding="utf-8"))
+        text = original.get("source_text")
+        if original.get("id") != aid or not isinstance(text, str) or not text.strip():
+            raise ValueError(f"{aid} 编号不符或缺 source_text")
+        m = parse_text(text)
+        sem = semantic[aid]
+        if not sem.get("task"):
+            raise ValueError(f"{aid} 缺 task")
         atom = {
             "id": aid,
             "no": item.get("no"),
@@ -371,12 +372,19 @@ def cmd_merge(_args):
             "rules": _tag_rules(aid, m["prose_rules"]),
             "checklists": m.get("checklists", []),
             "placeholders": m["placeholders"],
-            "source": {"line_count": m["line_count"], "sha": m["source_sha"]},
+            "source": {"line_count": m["line_count"], "sha": m["sha"]},
             # 完整内容：原子的自包含载体。模板、规则、上下文全在这里。
             "source_text": m["source_text"],
         }
-        (ATOM_DIR / f"{aid}.json").write_text(
-            json.dumps(atom, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
+        if not atom["templates"] and not atom["checklists"]:
+            raise ValueError(f"{aid} 未拆出模板与清单")
+        outputs[path] = atom
+        for r in atom["rules"]:
+            flat.append({
+                "id": r["id"], "atom": aid, "line": r["line"],
+                "title": atom["title"], "stations": atom["stations"],
+                "categories": atom["categories"],
+            })
         summary.append({
             "id": aid, "no": atom["no"], "title": atom["title"],
             "stations": atom["stations"], "slots": atom["slots"], "outputs": atom["outputs"],
@@ -385,108 +393,54 @@ def cmd_merge(_args):
             "checklists": len(atom["checklists"]), "placeholders": len(atom["placeholders"]),
         })
 
-    (ATOM_DIR / "index.json").write_text(json.dumps({
+    outputs[ATOM_DIR / "index.json"] = {
         "version": 1,
         "note": "拆解结果索引：每条给 id、工位/槽位/产物、一句话任务、模板与规则数量。原子文件是同目录的 aNN.json，模板完整保留在 source_text 里。改语义层或原子后重跑 merge。",
         "count": len(summary),
         "items": summary,
-    }, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
-
-    # 规则总索引：571 条规则散在 34 个原子里无法整体检索。这里只放定位与分类字段，
-    # 规则全文仍在原子的 rules 里——避免同一条规则存两份，那是漂移的源头。
-    flat = []
-    for aid in (atom_id(i) for i in range(1, len(items) + 1)):
-        ap = ATOM_DIR / f"{aid}.json"
-        if not ap.exists():
-            continue
-        atom = json.loads(ap.read_text(encoding="utf-8"))
-        for r in atom.get("rules") or []:
-            flat.append({
-                "id": r["id"], "atom": aid, "line": r["line"],
-                "title": atom.get("title"),
-                "stations": atom.get("stations", []),
-                "categories": atom.get("categories", []),
-            })
-    (ATOM_DIR / "rules.json").write_text(json.dumps({
+    }
+    outputs[ATOM_DIR / "rules.json"] = {
         "version": 1,
         "note": "规则总索引：id → 所在原子与工位。规则全文看原子的 rules 字段，这里只做定位。按 id 搜索可反查哪条规则属于哪台、哪个品类。",
         "count": len(flat),
         "items": flat,
-    }, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
+    }
+    return outputs
 
-    print(f"merge: 生成 {len(summary)} 个原子 + index.json + rules.json（{len(flat)} 条规则索引）")
+
+def cmd_merge(_args):
+    outputs = _derive()
+    changed = 0
+    for path, data in outputs.items():
+        content = json.dumps(data, ensure_ascii=False, indent=1)
+        if not path.exists() or path.read_bytes() != content.encode("utf-8"):
+            write_text_atomic(path, content)
+            changed += 1
+    count = outputs[ATOM_DIR / "rules.json"]["count"]
+    print(f"merge: {len(outputs)-2} 个原子 + index.json + rules.json（{count} 条规则索引，更新 {changed} 个文件）")
     return 0
 
 
 def cmd_check(_args):
-    """自包含校验：只看原子自己的 source_text 是否自洽。
-
-    这是唯一能保证「模板没丢、规则没少」的手段。
-    """
-    items = load_index()
+    outputs = _derive()
     problems = []
-    for i, item in enumerate(items, 1):
-        aid = atom_id(i)
-        ap = ATOM_DIR / f"{aid}.json"
-        if not ap.exists():
-            problems.append(f"{aid} 原子缺失")
+    for path, expected in outputs.items():
+        if not path.is_file():
+            problems.append(f"{path.name} 缺失")
             continue
-        atom = json.loads(ap.read_text(encoding="utf-8"))
-        text = atom.get("source_text") or ""
-        if not text:
-            problems.append(f"{aid} 缺 source_text，原子不自包含")
-            continue
-        if sha(text) != atom.get("source", {}).get("sha"):
-            problems.append(f"{aid} source_text 与记录的 sha 不一致（被手工改过？）")
-
-        parsed = parse_text(text)
-        fenced = [t for t in atom["templates"] if t.get("kind") == "fenced"]
-        loose = [t for t in atom["templates"] if t.get("kind") == "loose"]
-        if len(fenced) != len(parsed["code_blocks"]):
-            problems.append(f"{aid} fenced 模板 {len(fenced)} ≠ 自解析代码块 {len(parsed['code_blocks'])}")
-        if len(loose) != len(parsed["loose_templates"]):
-            problems.append(f"{aid} loose 模板 {len(loose)} ≠ 自解析裸段落 {len(parsed['loose_templates'])}")
-        if not atom["templates"] and not atom.get("checklists"):
-            problems.append(f"{aid} 未拆出模板与清单")
-        for t in atom["templates"]:
-            body = t.get("text") or ""
-            if not body:
-                continue
-            # 围栏模板是精确切片，可整段比对；裸段落是行拼接后 strip 的，用前 60 字探测就够
-            probe = body if t.get("kind") == "fenced" else body[:60]
-            if probe not in text:
-                problems.append(f"{aid} 模板 {t.get('index')} 在 source_text 里找不到")
-        if len(atom["rules"]) != len(parsed["prose_rules"]):
-            problems.append(f"{aid} 规则数 {len(atom['rules'])} ≠ 自解析 {len(parsed['prose_rules'])}")
-        else:
-            # 两条都要验，缺一不可：
-            # ① 规则文本必须真能在 source_text 里找到——防止有人绕过 merge 手改 rules，
-            #    那样 rules 与 source_text 就脱节了，而 source_text 才是自包含的真源。
-            # ② id 必须能从文本复算出来——防止文本改了没重跑 merge 导致 id 与文本不符。
-            expect = _tag_rules(aid, parsed["prose_rules"])
-            for got, want in zip(atom["rules"], expect):
-                if got.get("text") not in text:
-                    problems.append(
-                        f"{aid} 规则文本在 source_text 里找不到：{got.get('text', '')[:24]}…"
-                        f"（原子与原文脱节，重跑 merge）"
-                    )
-                    break
-                if got.get("id") != want["id"]:
-                    problems.append(
-                        f"{aid} 规则 id 与文本不符（{got.get('text', '')[:20]}…）："
-                        f"记录的 {got.get('id')} ≠ 复算 {want['id']}，重跑 merge"
-                    )
-                    break
-        if not atom.get("task"):
-            problems.append(f"{aid} 缺 task（语义层没写）")
-
+        actual = json.loads(path.read_text(encoding="utf-8"))
+        if actual != expected:
+            fields = ["JSON 结构"]
+            if isinstance(actual, dict):
+                fields = sorted(k for k in actual.keys() | expected.keys()
+                                if k not in actual or k not in expected or actual[k] != expected[k])
+            problems.append(f"{path.name} 与重算结果不符：{', '.join(fields)}")
     if problems:
-        for p in problems:
-            print("错误:", p)
+        for problem in problems:
+            print("错误:", problem)
         print(f"check: 不通过（{len(problems)} 项）")
         return 1
-    total = len(items)
-    print(f"check: {total} 个原子自包含校验通过（source_text、模板、规则、清单自洽）")
+    print(f"check: {len(outputs)-2} 个原子、篇目索引与规则索引校验通过")
     return 0
 
 
@@ -600,7 +554,11 @@ def main():
     if not handler:
         ap.print_help()
         return 0
-    return handler(args)
+    try:
+        return handler(args)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f"{args.cmd} 失败：{exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

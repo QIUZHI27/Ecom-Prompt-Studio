@@ -25,3 +25,6 @@ _work/
 
 # 打包产物（python tools/package_skill.py 生成，需要时现打）
 dist/
+skills/ecom-prompt-sop/references/_corpus/.entries.lock
+skills/ecom-prompt-sop/references/**/.*.tmp
+skills/ecom-prompt-sop/references/_corpus/.entries.sqlite3*

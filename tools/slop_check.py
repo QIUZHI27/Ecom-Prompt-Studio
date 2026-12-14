@@ -121,6 +121,14 @@ def selftest():
     return 0
 
 
+def report(name, text):
+    issues = check(text)
+    counts = {"error": 0, "warn": 0, "info": 0}
+    for issue in issues:
+        counts[issue["level"]] += 1
+    return {"file": name, "counts": counts, "issues": issues}
+
+
 def main():
     ap = argparse.ArgumentParser(description="提示词产出检查：反 AI 感与合规风险")
     ap.add_argument("files", nargs="*", help="待检文本文件，可多个")
@@ -147,15 +155,8 @@ def main():
         ap.print_help()
         return 0
 
-    results, bad = [], False
-    for name, text in targets:
-        issues = check(text)
-        counts = {"error": 0, "warn": 0, "info": 0}
-        for i in issues:
-            counts[i["level"]] += 1
-        if counts["error"] or (args.strict and counts["warn"]):
-            bad = True
-        results.append({"file": name, "counts": counts, "issues": issues})
+    results = [report(name, text) for name, text in targets]
+    bad = any(r["counts"]["error"] or (args.strict and r["counts"]["warn"]) for r in results)
 
     if args.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))

@@ -16,6 +16,7 @@
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -62,12 +63,13 @@ def verify(keep=False):
                 path = build(spec, tmp)
             except ImportError:
                 print("verify: 未安装 Pillow，无法生成夹具图")
-                return 0
+                return 2
 
             proc = subprocess.run(
-                [sys.executable, str(HERE / "check_image.py"), str(path),
+                [sys.executable, "-X", "utf8", str(HERE / "check_image.py"), str(path),
                  "--platform", spec["platform"], "--json"],
-                capture_output=True, text=True, encoding="utf-8",
+                capture_output=True, text=True, encoding="utf-8", timeout=30,
+                env={**os.environ, "DEEPSEEK_API_KEY": ""},
             )
             if proc.returncode not in (0, 1):
                 fails.append(f"{spec['id']}: check_image 异常退出 {proc.returncode}")
@@ -85,8 +87,8 @@ def verify(keep=False):
                 if got.get(cid) != "fail":
                     fails.append(f"{spec['id']}: 预期 {cid}=fail，实际 {got.get(cid)}")
             for cid in spec.get("expect_pass", []):
-                if got.get(cid) == "fail":
-                    fails.append(f"{spec['id']}: 预期 {cid} 不该 fail，实际 fail")
+                if got.get(cid) != "pass":
+                    fails.append(f"{spec['id']}: 预期 {cid}=pass，实际 {got.get(cid)}")
 
         if keep:
             out = HERE.parent / "out" / "fixtures"
@@ -99,7 +101,7 @@ def verify(keep=False):
         for f in fails:
             print("FAIL", f)
         return 1
-    print(f"verify: {len(specs)} 条夹具全部按预期判负")
+    print(f"verify: {len(specs)} 条夹具的预期通过项和失败项全部吻合")
     return 0
 
 

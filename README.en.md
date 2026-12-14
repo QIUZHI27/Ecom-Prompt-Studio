@@ -18,7 +18,7 @@ The skill bodies are written for humans to read, but an agent needs something it
 python tools/cli.py query-atom --category 杯壶 --output 主图 --action 生成   # locate the atom
 python tools/cli.py get-template --atom a21                                  # templates+rules+checklists at once
 python tools/cli.py find-rule --query 白底                                    # trace a rule to its source
-python tools/cli.py validate-prompt --file p.txt --platform amazon           # pre-flight check
+python tools/cli.py validate-prompt --file p.txt --slots slots.json --platform amazon           # pre-flight check
 python tools/cli.py check-output out/main-01.png --platform amazon           # post-generation check
 ```
 
@@ -68,9 +68,11 @@ Keep the whole repo locally on top of Option 2; the scripts under `tools/` run d
 python tools/cli.py query-atom --category 杯壶 --output 主图        # locate atoms, returns IDs + rationale
 python tools/cli.py get-template --atom a21                        # fetch that atom's templates, rules, checklists
 python tools/cli.py find-rule --query 白底                          # search rules by keyword or ID
-python tools/cli.py validate-prompt --file p.txt --platform amazon # anti-slop and compliance self-check
+python tools/cli.py validate-prompt --file p.txt --slots slots.json --platform amazon # anti-slop and compliance self-check
 python tools/cli.py check-output out/main-01.png --platform amazon # platform machine check on a generated image
 ```
+
+For a text-only check, omit `--slots`. The CLI returns `slop.issues` and `rules.skipped`. To check structured rules, fill in the template from `python tools/compose_prompt.py --template` and save it as UTF-8 JSON. Pass it with `--slots` to get `rules.issues`. The CLI takes the platform from the command line, then the file, then `generic`. Scenario and category flags require a slots file.
 
 When only the skill directories are copied without `tools/`, the scripts mentioned in SKILL.md can be done by hand against the checklists given there — every reference site states the fallback.
 
@@ -176,12 +178,14 @@ The machine check and the fidelity score answer different questions, and skippin
 python tools/check_image.py out/main-01.png --platform amazon
 
 # Second: fidelity — the agent answers nine fixed questions, the script does the arithmetic
-python tools/fidelity_score.py --template > card.json   # blank card; fill answers and defects
-python tools/fidelity_score.py card.json                # exit 0 on pass
-
-# Both must pass for the image to be usable
-python tools/check_image.py out/main-01.png --platform amazon --require-review card.json
+python tools/fidelity_score.py --template --image out/main-01.png > card.json
+# Fill answers and defects, keeping the image path and digest
+python tools/fidelity_score.py card.json --require-hash --json
+python tools/cli.py check-output out/main-01.png --platform amazon --require-review card.json --require-hash
+python tools/fidelity_score.py old.json --bind-image out/main-01.png > bound.json
 ```
+
+Each card applies to one path relative to the working directory. Cards with an image SHA-256 always verify the file bytes. Old cards still work with `binding.status=legacy`. Add `--require-hash` to reject them. Confirm the original image before migrating an old card. Re-score if the bytes change. Add `--strict` to fail on warnings and skipped OCR.
 
 The machine check can prove white background, occupancy, aspect ratio, and dimensions are right. It cannot prove it is still the same product. Conversely, the scorecard cannot see that white-background purity is off. So both are required.
 
@@ -201,9 +205,27 @@ Copying a skill directory carries only `SKILL.md` and `references/`; `tools/` li
 python tools/package_skill.py --verify
 ```
 
-Produces `dist/Ecom-Prompt-Studio.zip`. After extraction `tools/` and `skills/` sit side by side, so the commands run as written. `--verify` extracts to a temp directory and actually runs lint, atom validation, and each script's self-test; any failure means no package.
+Produces `dist/Ecom-Prompt-Studio.zip`. After extraction `tools/` and `skills/` sit side by side, so the commands run as written. `--verify` extracts to a temp directory and actually runs lint, atom validation, and each script's self-test; verification failure leaves the previous ZIP intact. The package includes the current corpus. Review its contents before sharing.
+
+## SQLite corpus and resumable jobs
+
+Existing corpus commands automatically index `entries.jsonl` in a local SQLite database. FTS5 retrieves title, tag and prompt matches before applying the original scoring rules. Default writes update JSONL for older tools. Use `reindex` after external edits that preserve file metadata. Use `export-jsonl --last-good` to recover a committed snapshot to a separate file. A standalone `--db` avoids rewriting JSONL. Duplicate IDs or invalid records roll back the entire import.
+
+```bash
+python tools/corpus.py --db out/private.sqlite3 import-jsonl
+python tools/corpus.py --db out/private.sqlite3 search --query "保温杯" --json
+python tools/corpus.py --db out/private.sqlite3 export-jsonl > exported.jsonl
+python tools/batch.py run tools/batch.example.jsonl --limit 1
+python tools/batch.py resume
+python tools/batch.py status --results
+python tools/batch.py resume --retry-failed
+```
+
+Queue manifests accept a JSON array or JSONL. Each task has an id, a command and an array of arguments. Relative paths resolve from the manifest directory. The five CLI commands plus `compose-prompt` and `score-card` are supported. The default queue at `out/batch.sqlite3` allows one runner. Reusing the same job ID skips completed work. Use a fresh ID after changing input files. A task defaults to three total attempts, exponential backoff starting at one second and a 180-second timeout. Override with `max_attempts`, `retry_delay` and `timeout`. Interrupted attempts may run again. The queue disables online OCR unless the current run uses `--allow-ocr`. Repeated calls may incur charges. Local databases and job history are excluded from the package.
 
 ## Criteria rules and corpus
+
+`corpus.py add` serializes local writers with a 10-second lock timeout. Invalid records and duplicate IDs stop writes and report the affected line. Search requires a match in the title, tags or prompt. Platform, category and score affect ranking only.
 
 The SOPs give the "how". These give the "what counts":
 

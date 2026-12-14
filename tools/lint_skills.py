@@ -340,17 +340,17 @@ def check_rules(root: Path, problems: list, warnings: list) -> None:
     if not cpath.exists():
         warnings.append("[ecom-prompt-sop] 语料库为空（_corpus/entries.jsonl 不存在）")
         return
-    for i, line in enumerate(read(cpath).splitlines(), 1):
-        if not line.strip():
-            continue
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
-            problems.append(f"[corpus] 第 {i} 行不是合法 JSON")
-            continue
-        for field in ("id", "title", "prompt"):
-            if not entry.get(field):
-                problems.append(f"[corpus] 第 {i} 行缺字段 {field}")
+    if __package__:
+        from .corpus import iter_entries
+    else:
+        if sys.flags.isolated:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from corpus import iter_entries
+    try:
+        for _ in iter_entries(cpath):
+            pass
+    except (ValueError, OSError) as exc:
+        problems.append(f"[corpus] {exc}")
 
 
 def check_platform_single_source(root: Path, problems: list) -> None:

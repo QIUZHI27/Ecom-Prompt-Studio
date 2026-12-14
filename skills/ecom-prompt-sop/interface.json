@@ -2,7 +2,7 @@
   "schema": "ecom-prompt-studio/skill-interface@1",
   "name": "ecom-prompt-sop",
   "version": "1.1.0",
-  "updated_at": "2026-12-12",
+  "updated_at": "2026-12-14",
   "note": "先按 SKILL.md 选路径，索引提供篇目信息。单独安装可运行 scripts/read_sop.py，tools/ 命令仅在完整仓库根目录运行。",
   "intent": {
     "job_to_be_done": "按每个独立任务选原子或导演流程，执行适用规范，默认输出可直接使用的逐张、逐屏或逐镜提示词。",
@@ -72,14 +72,29 @@
       "when": "要核对某条具体判据（如「白底」「露脸」）出自哪篇"
     },
     {
-      "command": "python tools/cli.py validate-prompt --file <路径> --platform <平台>",
-      "returns": "JSON：反 AI 感与规则引擎结论；有问题时退出码非零",
+      "command": "python tools/cli.py validate-prompt --file <路径> [--slots <槽位文件>] [--platform <平台>]",
+      "returns": "JSON 含 slop.issues，提供槽位后含 rules.issues，否则标记 rules.skipped。错误返回非零退出码",
       "when": "提示词定稿前自检"
     },
     {
-      "command": "python tools/cli.py check-output <图片> --platform <平台>",
+      "command": "python tools/cli.py check-output <图片> --platform <平台> [--strict] [--require-review <评分卡> [--require-hash]]",
       "returns": "JSON：白底、占比、比例、尺寸、文件大小、OCR 文字各检查项",
       "when": "出图后机检，不过的图不交付"
+    },
+    {
+      "command": "python tools/fidelity_score.py --template --image <图片>",
+      "returns": "绑定 image_generated 和 image_sha256 的空白评分卡",
+      "when": "逐张复核前生成，检查时保留路径与摘要"
+    },
+    {
+      "command": "python tools/corpus.py search --query <关键词> --json [--db <数据库>]",
+      "returns": "相似语料与评分，无匹配退出码为 1",
+      "when": "按标题、标签和正文检索已验证的范例"
+    },
+    {
+      "command": "python tools/batch.py run <清单> [--db <队列>] [--results]",
+      "returns": "任务状态统计和可选的逐项报告",
+      "when": "批量执行离线工具。中断后用 resume，已成功的任务无需重跑"
     }
   ],
   "gates": [

@@ -25,15 +25,8 @@ try:
 except ImportError:  # 平台补充是增强项，缺了不影响组装
     ALIASES, PLATFORMS = {}, {}
 
-try:
-    from slop_check import check as slop_check
-except ImportError:
-    slop_check = None
-
-try:
-    from rules_engine import load_rules, validate as rules_validate
-except ImportError:
-    rules_validate = None
+from slop_check import check as slop_check
+from rules_engine import as_text, check_shape, load_rules, validate as rules_validate
 
 REQUIRED = ["subject", "constraints"]
 OPTIONAL = ["scene", "details", "usecase"]
@@ -59,16 +52,6 @@ TEMPLATE = {
 }
 
 
-def as_text(value):
-    """槽位允许写字符串或字符串数组，统一成一句。"""
-    if value is None:
-        return ""
-    if isinstance(value, (list, tuple)):
-        items = [str(v).strip() for v in value if str(v).strip()]
-        return "；".join(items)
-    return str(value).strip()
-
-
 def platform_clause(name):
     """把机检基线翻译成一句平台约束，补在用途段末尾。"""
     key = ALIASES.get(name, name)
@@ -79,7 +62,7 @@ def platform_clause(name):
     if spec.get("ratio"):
         parts.append(f"画面比例 {spec['ratio'][0]}:{spec['ratio'][1]}")
     if spec.get("white_bg"):
-        parts.append("背景纯白 RGB(255,255,255)，产品占画面约 85%，四周留白收紧")
+        parts.append(f"背景纯白 RGB(255,255,255)，产品占画面约 {spec['occupancy_min']:.0%}，四周留白收紧")
     if not spec.get("text_allowed"):
         parts.append("首图不得出现文字、水印、边框与促销角标")
     return "；".join(parts) + "。" if parts else ""
@@ -87,6 +70,7 @@ def platform_clause(name):
 
 def compose(slots, platform=None):
     """按固定顺序组装，返回 (提示词, 警告列表)。缺必填项抛 ValueError。"""
+    check_shape(slots)
     missing = [k for k in REQUIRED if not as_text(slots.get(k))]
     if missing:
         raise ValueError(f"缺少必填槽位：{', '.join(missing)}（subject 与 constraints 必须有）")
@@ -190,7 +174,7 @@ def main():
     try:
         raw = Path(args.slots).read_text(encoding="utf-8-sig") if args.slots else sys.stdin.read()
         slots = json.loads(raw)
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:
         print(f"槽位 JSON 读取失败：{e}", file=sys.stderr)
         return 1
 
@@ -201,28 +185,24 @@ def main():
         return 1
 
     issues = []
-    if args.check and slop_check:
+    if args.check:
         issues = slop_check(text)
         if any(i["level"] == "error" for i in issues):
             warnings.append("自查命中 error 级问题，必须先改完再交付")
 
     rule_issues = []
     if args.rules:
-        if not rules_validate:
-            warnings.append("rules_engine 不可用，跳过判据校验")
-        else:
-            try:
-                rule_issues = rules_validate(
-                    slots,
-                    load_rules(),
-                    args.platform or slots.get("platform") or "generic",
-                    args.scenario,
-                    args.category,
-                )
-                for i in rule_issues:
-                    warnings.append(f"[{i['level']}] {i['detail']}" + (f" → {i['hint']}" if i.get("hint") else ""))
-            except (FileNotFoundError, json.JSONDecodeError) as e:
-                warnings.append(f"规则文件读取失败，跳过判据校验：{e}")
+        platform = args.platform or slots.get("platform") or "generic"
+        try:
+            rule_issues = rules_validate(
+                slots, load_rules(), ALIASES.get(platform, platform),
+                args.scenario, args.category,
+            )
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print(f"规则校验失败：{exc}", file=sys.stderr)
+            return 1
+        for i in rule_issues:
+            warnings.append(f"[{i['level']}] {i['detail']}" + (f" → {i['hint']}" if i.get("hint") else ""))
 
     if args.json:
         print(json.dumps({"prompt": text, "warnings": warnings, "issues": issues, "rules": rule_issues}, ensure_ascii=False, indent=2))

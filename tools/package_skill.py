@@ -21,8 +21,7 @@ tests、__pycache__、以及所有本机专属文件。白名单制，不在列�
 退出码：0 成功；1 失败。
 """
 import argparse
-import json
-import shutil
+import os
 import subprocess
 import sys
 import tempfile
@@ -30,73 +29,67 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if __package__:
+    from .storage import staged_path
+else:
+    if sys.flags.isolated:
+        sys.path.insert(0, str(HERE))
+    from storage import staged_path
+
 ROOT = HERE.parent
 TOP = "Ecom-Prompt-Studio"
 
-# 打包白名单：只进这些路径。技能目录整树递归，其余按文件/目录精确匹配。
-RUNTIME_GLOBS = [
-    "skills/ecom-prompt-sop",
-    "tools",
-    "evals/cases.json",
-    "evals/check_cases.py",
-    "evals/README.md",
-    "README.md",
-    "LICENSE",
-    "CHANGELOG.md",
-]
-
-# 无论如何都不进包（白名单内也可能出现的噪音）
-EXCLUDE_PARTS = {"__pycache__", ".cache", "memory", "docs", ".git", ".tmp", "dist", "out"}
-EXCLUDE_SUFFIXES = {".pyc", ".pyo"}
-
-# 打完之后必须存在的文件：少一个就说明白名单配错了
+# 文件级白名单。开发目录内的临时语料、环境配置和试验脚本不随包分发。
+SKILL = "skills/ecom-prompt-sop"
+REF = f"{SKILL}/references"
 REQUIRED_IN_ZIP = [
-    "skills/ecom-prompt-sop/SKILL.md",
-    "skills/ecom-prompt-sop/references/_rules/platform.json",
-    "skills/ecom-prompt-sop/references/_atoms/a01.json",
-    # 合并后导演流程在技能内，打包必须带上，否则裸需求路径读不到
-    "skills/ecom-prompt-sop/references/directors/main-image.md",
-    "skills/ecom-prompt-sop/references/directors/detail-page.md",
-    "skills/ecom-prompt-sop/references/directors/platform-rules.md",
-    "skills/ecom-prompt-sop/references/directors/tools/gpt-image.md",
-    "tools/cli.py",
-    "tools/check_image.py",
-    "tools/slop_check.py",
-    "tools/rules_engine.py",
+    "README.md", "LICENSE", "CHANGELOG.md",
+    "evals/cases.json", "evals/check_cases.py", "evals/README.md",
+    "tools/fixtures.json", "tools/trigger-cases.md", "tools/batch.example.jsonl",
+    *(f"tools/{name}.py" for name in (
+        "atomize", "batch", "brand_lock", "check_image", "cli", "compose_prompt", "corpus",
+        "fidelity_score", "fix_stats", "gen_fixtures", "lint_skills", "package_skill",
+        "rules_engine", "slop_check", "storage", "visual_audit", "vlm_review",
+    )),
+    *(f"{SKILL}/{name}" for name in (
+        "SKILL.md", "EVAL.md", "interface.json", "agents/openai.yaml", "scripts/read_sop.py",
+    )),
+    *(f"{REF}/{name}" for name in (
+        "_brand-lock.md", "_brand-lock.schema.json", "_index.json", "_output-contracts.md",
+        "_prompt-slots.md", "writing-examples.md", "_corpus/README.md", "_corpus/entries.jsonl",
+        "_atoms/index.json", "_atoms/rules.json", "_atoms/semantic.json",
+        "_rules/aigc-disclosure.json", "_rules/category.json", "_rules/platform.json", "_rules/scenario.json",
+        "directors/detail-page.md", "directors/main-image.md", "directors/platform-rules.md",
+        "directors/tool-adaptation-detail-page.md", "directors/tool-adaptation-main-image.md",
+        "directors/tools/README.md", "directors/tools/gemini-nano-banana.md", "directors/tools/gpt-image.md",
+        "directors/tools/qwen-image.md", "directors/tools/seedream.md",
+    )),
+    *(f"{REF}/_atoms/a{i:02d}.json" for i in range(1, 35)),
 ]
 
 
 def collect(root: Path) -> list:
-    """按白名单收集文件，返回相对仓库根的 posix 路径列表。"""
-    files = []
-    for pattern in RUNTIME_GLOBS:
-        target = root / pattern
-        if not target.exists():
-            raise ValueError(f"白名单路径不存在：{pattern}")
-        if target.is_dir():
-            candidates = sorted(target.rglob("*"))
-        else:
-            candidates = [target]
-        for path in candidates:
-            if not path.is_file():
-                continue
-            rel = path.relative_to(root)
-            if EXCLUDE_PARTS & set(rel.parts):
-                continue
-            if path.suffix in EXCLUDE_SUFFIXES:
-                continue
-            files.append(rel.as_posix())
-    return sorted(set(files))
+    root = root.resolve()
+    for rel in REQUIRED_IN_ZIP:
+        path = root / rel
+        if not path.is_file() or path.resolve() != path:
+            raise ValueError(f"白名单文件缺失或路径被重定向：{rel}")
+    return sorted(REQUIRED_IN_ZIP)
 
 
-def build(output: Path, root: Path = ROOT) -> dict:
+def build(output: Path, root: Path = ROOT, *, verify_first=False) -> dict:
+    if output.suffix.lower() != ".zip":
+        raise ValueError("输出文件须使用 .zip 后缀")
     files = collect(root)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
-        for rel in files:
-            archive.write(root / rel, f"{TOP}/{rel}")
-    return {"output": str(output), "files": len(files),
-            "bytes": output.stat().st_size}
+    with staged_path(output) as candidate:
+        with zipfile.ZipFile(candidate, "w", zipfile.ZIP_DEFLATED) as archive:
+            for rel in files:
+                archive.write(root / rel, f"{TOP}/{rel}")
+        if verify_first:
+            problems = verify(candidate)
+            if problems:
+                raise ValueError(" / ".join(problems))
+    return {"output": str(output), "files": len(files), "bytes": output.stat().st_size}
 
 
 def _run(script: Path, argv: list, timeout: int = 180) -> subprocess.CompletedProcess:
@@ -109,6 +102,7 @@ def _run(script: Path, argv: list, timeout: int = 180) -> subprocess.CompletedPr
     return subprocess.run(
         [sys.executable, "-I", "-X", "utf8", str(script)] + argv,
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+        env={**os.environ, "DEEPSEEK_API_KEY": ""},
     )
 
 
@@ -118,6 +112,8 @@ def verify(output: Path) -> list:
     with tempfile.TemporaryDirectory() as td:
         dest = Path(td)
         with zipfile.ZipFile(output) as archive:
+            if sorted(archive.namelist()) != sorted(f"{TOP}/{rel}" for rel in REQUIRED_IN_ZIP):
+                return ["包内文件与白名单不一致"]
             archive.extractall(dest)
         base = dest / TOP
 
@@ -135,6 +131,12 @@ def verify(output: Path) -> list:
             ("check_image.py", ["--selftest"]),
             ("slop_check.py", ["--selftest"]),
             ("rules_engine.py", ["--selftest"]),
+            ("corpus.py", ["--selftest"]),
+            ("corpus.py", ["reindex"]),
+            ("batch.py", ["run", str(base / "tools" / "batch.example.jsonl"),
+                          "--db", str(dest / "queue.sqlite3")]),
+            ("fidelity_score.py", ["--selftest"]),
+            (f"../{SKILL}/scripts/read_sop.py", ["a26", "sku", "--also", "a25", "--series"]),
         ]
         for script, argv in checks:
             proc = _run(base / "tools" / script, argv)
@@ -149,8 +151,8 @@ def verify(output: Path) -> list:
         # 2) 关键路径解析：check_image 必须能从包内读到 platform.json，而不是退回内置表
         probe = subprocess.run(
             [sys.executable, "-I", "-X", "utf8", "-c",
-             "import sys;sys.path.insert(0,r'%s');import check_image as c;"
-             "print(len(c.PLATFORMS));print(c.PLATFORM_SOURCE)" % (base / "tools")],
+             "import sys;sys.path.insert(0,sys.argv[1]);import check_image as c;"
+             "print(len(c.PLATFORMS));print(c.PLATFORM_SOURCE)", str(base / "tools")],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
         if probe.returncode != 0:
             problems.append(f"包内无法导入 check_image：{(probe.stderr or '').strip()[:200]}")
@@ -179,14 +181,12 @@ def selftest() -> int:
         except (OSError, ValueError) as exc:
             print(f"FAIL 打包失败：{exc}")
             return 1
-        # 合并后实测 84 个文件（技能整树 + 工具链 + 评测 + 元文件）。
-        # 下限取 75，留出删文件的正常余量，同时能抓住白名单被写漏。
-        if info["files"] < 75:
-            fails.append(f"包内文件数异常偏少：{info['files']}")
+        if info["files"] != len(set(REQUIRED_IN_ZIP)):
+            fails.append("打包清单中有重复路径")
         problems = verify(out)
         fails.extend(problems)
 
-        # 负向：白名单路径写错时必须报错，不能静默出个空包
+        # 检查本地缓存和私有目录不会进入归档。
         with zipfile.ZipFile(out) as archive:
             names = archive.namelist()
         if any("memory/" in n or "docs/" in n or ".cache" in n for n in names):
@@ -212,18 +212,13 @@ def main() -> int:
 
     out = Path(args.output)
     try:
-        info = build(out)
-    except (OSError, ValueError) as exc:
+        info = build(out, verify_first=args.verify)
+    except (OSError, ValueError, zipfile.BadZipFile, subprocess.TimeoutExpired) as exc:
         print(f"FAIL 打包失败：{exc}")
         return 1
     print(f"PASS 打包 {info['files']} 个文件（{info['bytes']:,} 字节）→ {info['output']}")
 
     if args.verify:
-        problems = verify(out)
-        if problems:
-            for p in problems:
-                print(f"FAIL {p}")
-            return 1
         print("PASS 解压校验：包内工具链全部可跑，platform.json 路径解析正常")
     return 0
 

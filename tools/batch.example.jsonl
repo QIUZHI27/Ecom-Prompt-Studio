@@ -1,0 +1,2 @@
+{"id":"cup-main","command":"query-atom","args":["--category","杯壶","--output","主图","--limit","1"]}
+{"id":"white-background","command":"find-rule","args":["--query","白底","--limit","2"],"max_attempts":2,"retry_delay":1,"timeout":30}

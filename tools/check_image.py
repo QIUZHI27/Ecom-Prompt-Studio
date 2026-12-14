@@ -12,7 +12,7 @@
   python tools/check_image.py out/*.png --platform tiktok-shop --json --strict
   python tools/check_image.py --selftest
 
-退出码：0 无 fail；1 有 fail（--strict 时 warn 也算失败）；2 缺 Pillow，只能做结构检查。
+退出码：0 无 fail；1 有 fail（--strict 时 warn 和 skipped 也算失败）；2 缺 Pillow，只能做结构检查。
 仅依赖 Pillow（标准库以外无第三方包）。图内文字走 DeepSeek 视觉模型（deepseek-flash），
 需要 DEEPSEEK_API_KEY 环境变量；缺 key 或网络不通时该项标 skipped，不算通过。
 可用 DEEPSEEK_VISION_MODEL 更换模型、DEEPSEEK_ENDPOINT 指向兼容网关。
@@ -20,6 +20,7 @@
 import argparse
 import base64
 import json
+from http.client import HTTPException
 import os
 import re
 import struct
@@ -33,8 +34,12 @@ try:
     from PIL import Image, ImageChops
 
     HAS_PIL = True
+    PIL_ERRORS = (Image.DecompressionBombError,)
 except ImportError:  # 缺 Pillow 时降级为结构检查，不阻断
     HAS_PIL = False
+    PIL_ERRORS = ()
+
+IMAGE_ERRORS = (OSError, ValueError, SyntaxError, struct.error) + PIL_ERRORS
 
 RULES_JSON = (Path(__file__).resolve().parent.parent
               / "skills" / "ecom-prompt-sop" / "references" / "_rules" / "platform.json")
@@ -128,6 +133,8 @@ def probe_size(path):
     with open(path, "rb") as f:
         head = f.read(32)
         if head[:8] == b"\x89PNG\r\n\x1a\n":
+            if len(head) < 24:
+                return None
             w, h = struct.unpack(">II", head[16:24])
             return w, h, "PNG"
         if head[:2] == b"\xff\xd8":
@@ -145,6 +152,8 @@ def probe_size(path):
                 if len(seg) < 2:
                     return None
                 length = struct.unpack(">H", seg)[0]
+                if length < 2:
+                    return None
                 if marker[0] in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB):
                     data = f.read(5)
                     if len(data) < 5:
@@ -214,13 +223,11 @@ def vision_ocr(path):
     if not key:
         return [], "未配置 DEEPSEEK_API_KEY"
 
-    size = os.path.getsize(path)
-    if size > VISION_MAX_BYTES:
-        return [], f"图片 {size/1048576:.1f}MB 超过 DeepSeek 单图上限 32MB"
-
     try:
         with open(path, "rb") as f:
-            raw = f.read()
+            raw = f.read(VISION_MAX_BYTES + 1)
+        if len(raw) > VISION_MAX_BYTES:
+            return [], f"图片超过上限 {VISION_MAX_BYTES // 1048576}MB"
     except OSError as exc:
         return [], f"读图失败：{exc}"
 
@@ -253,44 +260,77 @@ def vision_ocr(path):
         "stream": False,
     }
 
-    req = urllib.request.Request(
-        DEEPSEEK_ENDPOINT,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
-        method="POST",
-    )
     try:
+        req = urllib.request.Request(
+            DEEPSEEK_ENDPOINT,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+            method="POST",
+        )
         with urllib.request.urlopen(req, timeout=VISION_TIMEOUT) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
+            limit = 1024 * 1024
+            data = resp.read(limit + 1)
+            if len(data) > limit:
+                return [], "OCR 响应超过 1 MiB"
+            body = json.loads(data.decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            detail = exc.read().decode("utf-8", "replace")[:200]
-        except Exception:
-            pass
+        exc.close()
         if exc.code == 401:
             return [], "DEEPSEEK_API_KEY 无效或已失效"
         if exc.code == 402:
             return [], "DeepSeek 账户余额不足"
         if exc.code == 429:
             return [], "DeepSeek 触发限流，稍后重试"
-        return [], f"HTTP {exc.code}：{detail}"
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        return [], f"网络失败：{exc}"
-    except json.JSONDecodeError:
-        return [], "响应不是合法 JSON"
+        return [], f"OCR 服务返回 HTTP {exc.code}"
+    except (OSError, HTTPException):
+        return [], "OCR 服务连接失败"
+    except (ValueError, RecursionError):
+        return [], "OCR 地址或响应格式异常"
 
     try:
-        text = (body["choices"][0]["message"]["content"] or "").strip()
+        choice = body["choices"][0]
+        content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError):
         return [], "响应结构异常，未取到 content"
-
-    if text.upper() == "NONE" or not text:
+    if choice.get("finish_reason") not in (None, "stop") or not isinstance(content, str) or not content.strip():
+        return [], "OCR 未返回完整文字结果"
+    text = content.strip()
+    if text.upper() == "NONE":
         return [], None
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    # 模型偶尔不听话带回解释，滤掉明显不是图内文字的行
-    lines = [ln for ln in lines if not ln.startswith(("如果", "图中", "这张", "以上"))]
+    if all(ln.startswith(("如果", "图中", "这张", "以上")) for ln in lines):
+        return [], "OCR 只返回了解释，请人工核对"
     return lines, None
+
+
+def foreground_bounds(small, bg):
+    """按行列累计前景像素，用直方图选原排序位置。返回闭区间边界和前景像素总数。"""
+    width, height = small.size
+    cols, rows = [0] * width, [0] * height
+    pixels = small.load()
+    r0, g0, b0 = bg
+    limit = STAT_RATIO_BG_TOL ** 2
+    for y in range(height):
+        for x in range(width):
+            r, g, b = pixels[x, y]
+            if (r - r0) ** 2 + (g - g0) ** 2 + (b - b0) ** 2 > limit:
+                cols[x] += 1
+                rows[y] += 1
+    count = sum(rows)
+    if not count:
+        return None, 0
+
+    def select(hist, rank):
+        for index, frequency in enumerate(hist):
+            if rank < frequency:
+                return index
+            rank -= frequency
+        raise ValueError("前景像素计数与边界不一致")
+
+    # 保留原 xs[cut] 和 xs[-cut] 的取样口径，单像素时两端都取第 0 项。
+    cut = max(1, int(count * BBOX_TRIM))
+    lo, hi = min(cut, count - 1), count - cut
+    return (select(cols, lo), select(rows, lo), select(cols, hi), select(rows, hi)), count
 
 
 def analyze(path, spec, white_tol=None):
@@ -366,26 +406,15 @@ def analyze(path, spec, white_tol=None):
         metrics["border_white_ratio"] = round(white_ratio, 4)
 
         # 前景掩码与 bbox（在缩略图上算，比例等比不变）
-        pts = []
-        for y in range(sh):
-            row = y * sw
-            for x in range(sw):
-                p = small.getpixel((x, y))
-                d2 = (p[0] - bg[0]) ** 2 + (p[1] - bg[1]) ** 2 + (p[2] - bg[2]) ** 2
-                if d2 > STAT_RATIO_BG_TOL ** 2:
-                    pts.append((x, y))
-        if pts:
-            xs = sorted(p[0] for p in pts)
-            ys = sorted(p[1] for p in pts)
-            cut = max(1, int(len(pts) * BBOX_TRIM))
-            x0, x1 = xs[cut], xs[-cut]
-            y0, y1 = ys[cut], ys[-cut]
+        bounds, count = foreground_bounds(small, bg)
+        if bounds:
+            x0, y0, x1, y1 = bounds
             bw, bh = max(1, x1 - x0 + 1), max(1, y1 - y0 + 1)
             bbox_ratio = (bw * bh) / (sw * sh)
             long_ratio = max(bw / sw, bh / sh)
             metrics["bbox_ratio"] = round(bbox_ratio, 4)
             metrics["subject_long_ratio"] = round(long_ratio, 4)
-            metrics["subject_pixel_ratio"] = round(len(pts) / (sw * sh), 4)
+            metrics["subject_pixel_ratio"] = round(count / (sw * sh), 4)
         else:
             bbox_ratio, long_ratio = 0.0, 0.0
             metrics["bbox_ratio"] = 0.0
@@ -465,19 +494,10 @@ def fix(path, spec, out_dir, fix_occupancy=False):
         if fix_occupancy:
             small = img.copy()
             small.thumbnail((SAMPLE_SIDE, SAMPLE_SIDE))
-            bg2 = corner_background(small)
-            pts = []
-            for y in range(small.size[1]):
-                for x in range(small.size[0]):
-                    p = small.getpixel((x, y))
-                    if (p[0]-bg2[0])**2 + (p[1]-bg2[1])**2 + (p[2]-bg2[2])**2 > STAT_RATIO_BG_TOL**2:
-                        pts.append((x, y))
-            if pts:
+            bounds, _ = foreground_bounds(small, corner_background(small))
+            if bounds:
                 k = w / small.size[0]
-                xs = sorted(p[0] for p in pts)
-                ys = sorted(p[1] for p in pts)
-                cut = max(1, int(len(pts) * BBOX_TRIM))
-                box = (int(xs[cut] * k), int(ys[cut] * k), int(xs[-cut] * k), int(ys[-cut] * k))
+                box = tuple(int(coord * k) for coord in bounds)
                 box = (max(0, box[0]), max(0, box[1]), min(w, box[2]), min(h, box[3]))
                 if box[2] - box[0] > 8 and box[3] - box[1] > 8:
                     subject = img.crop(box)
@@ -509,6 +529,12 @@ def fix(path, spec, out_dir, fix_occupancy=False):
 
 
 def selftest():
+    from unittest.mock import patch
+    with patch.dict(os.environ, DEEPSEEK_API_KEY=""):
+        return _offline_selftest()
+
+
+def _offline_selftest():
     """离线自检：合成图验证白底、占比、比例与修正链路，不联网、不读外部文件。"""
     import tempfile
 
@@ -586,8 +612,8 @@ def selftest():
                     body = json.dumps(payload).encode("utf-8")
 
                     class _Resp:
-                        def read(self_inner):
-                            return body
+                        def read(self_inner, size=-1):
+                            return body if size < 0 else body[:size]
                         def __enter__(self_inner):
                             return self_inner
                         def __exit__(self_inner, *a):
@@ -652,7 +678,7 @@ def staleness_report(path=None, months=6):
             "unknown": unknown, "source": str(target)}
 
 
-def review_gate(images, card_path, platform=None):
+def review_gate(images, card_path, platform=None, *, require_hash=False):
     """验收闸门：机检通过还不够，得有一张通过的保真评分卡。
 
     动机：批量出图时最容易出的问题是「几何全过、产品不对」——白底、占比、比例都对，
@@ -661,42 +687,35 @@ def review_gate(images, card_path, platform=None):
 
     评分卡里 image_generated 必须与本次被检图对得上，防止拿旧卡复用。
     """
-    import subprocess
+    if len(images) != 1:
+        return {"passed": False, "reason": "一张评分卡只允许验收一张图，请逐张运行"}
+    if __package__:
+        from . import fidelity_score
+    else:
+        if sys.flags.isolated:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import fidelity_score
 
-    card_file = Path(card_path)
-    if not card_file.exists():
-        return {"passed": False, "reason": f"评分卡不存在：{card_path}",
-                "hint": "先跑 python tools/fidelity_score.py --template > card.json 并填写"}
-
-    proc = subprocess.run(
-        [sys.executable, "-I", "-X", "utf8", str(Path(__file__).with_name("fidelity_score.py")),
-         str(card_file), "--json"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     try:
-        result = json.loads(proc.stdout or "{}")
-    except json.JSONDecodeError:
-        return {"passed": False, "reason": "评分卡输出无法解析",
-                "stderr": (proc.stderr or "").strip()[:200]}
+        card = json.loads(Path(card_path).read_text(encoding="utf-8-sig"))
+        problems = fidelity_score.validate(card)
+        if problems:
+            return {"passed": False, "reason": "评分卡结构不合法", "detail": problems}
+        recorded = card.get("image_generated")
+        if not isinstance(recorded, str) or not recorded.strip():
+            return {"passed": False, "reason": "评分卡必须填写 image_generated 待检图路径"}
+        if Path(recorded.strip()).resolve() != Path(images[0]).resolve():
+            return {"passed": False, "reason": f"评分卡记录的是 {recorded}，与本次被检图 {images[0]} 不对应"}
+        binding = fidelity_score.verify_binding(card, require_hash)
+    except (OSError, ValueError, RuntimeError) as exc:
+        return {"passed": False, "reason": f"评分卡或图片核验失败：{exc}"}
 
-    if proc.returncode == 2:
-        return {"passed": False, "reason": "评分卡结构不合法", "detail": (proc.stderr or "").strip()[:300]}
-
-    # 卡上的待检图必须与本次被检图一致
-    try:
-        card = json.loads(card_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        card = {}
-    recorded = str(card.get("image_generated") or "").strip()
-    names = {Path(p).name for p in images}
-    if recorded and Path(recorded).name not in names:
-        return {"passed": False,
-                "reason": f"评分卡记录的是 {recorded}，与本次被检图 {sorted(names)} 不对应",
-                "hint": "一张卡只评一张图，换图请重新评分"}
-
+    result = fidelity_score.score(card)
     ok = bool(result.get("verified"))
     return {
         "passed": ok,
         "verified": ok,
+        "binding": binding,
         "total": result.get("total"),
         "fidelity": result.get("fidelity"),
         "veto_codes": result.get("veto_codes"),
@@ -710,12 +729,13 @@ def main():
     ap.add_argument("images", nargs="*", help="待检图片路径，可多个")
     ap.add_argument("--platform", default="generic", help="平台名，见 PLATFORMS；默认 generic")
     ap.add_argument("--json", action="store_true", help="输出 JSON")
-    ap.add_argument("--strict", action="store_true", help="warn 也视为失败（CI 用）")
+    ap.add_argument("--strict", action="store_true", help="warn 和 skipped 也视为失败（CI 用）")
     ap.add_argument("--fix", nargs="?", const="out/checked", help="自动修正并输出到目录，默认 out/checked")
     ap.add_argument("--fix-occupancy", action="store_true", help="修正时按目标占比放大主体（会裁掉边缘留白）")
     ap.add_argument("--selftest", action="store_true", help="离线自检，不读外部图片")
     ap.add_argument("--rules-stale", type=int, nargs="?", const=6, metavar="月",
                     help="检查平台规则多久未复核（默认 6 个月），不改图")
+    ap.add_argument("--require-hash", action="store_true", help="要求评分卡含匹配的图片 SHA-256")
     ap.add_argument("--require-review", metavar="评分卡",
                     help="验收闸门：机检通过后还需这张保真评分卡通过，否则整体不通过")
     args = ap.parse_args()
@@ -734,6 +754,8 @@ def main():
         # 过旧不是「检查失败」，是「该复核了」——用退出码 1 让 CI 能出告警而不阻断主流程
         return 1 if report["stale"] else 0
 
+    if args.require_hash and not args.require_review:
+        ap.error("--require-hash 需要同时提供 --require-review")
     if not args.images:
         ap.print_help()
         return 0
@@ -746,16 +768,21 @@ def main():
 
     results, has_fail, degraded = [], False, not HAS_PIL
     for path in args.images:
-        if not Path(path).exists():
-            results.append({"file": path, "verdict": "error", "detail": "文件不存在"})
+        entry = {"file": path, "platform": platform}
+        try:
+            if not Path(path).is_file():
+                raise FileNotFoundError("文件不存在或不是普通文件")
+            checks, metrics = analyze(path, spec)
+            entry.update(checks=checks, metrics=metrics)
+            if args.fix and HAS_PIL and metrics.get("width"):
+                entry["fixed"] = str(fix(path, spec, args.fix, args.fix_occupancy))
+        except IMAGE_ERRORS as exc:
+            entry.update(verdict="error", detail=str(exc))
+            results.append(entry)
             has_fail = True
             continue
-        checks, metrics = analyze(path, spec)
-        entry = {"file": path, "platform": platform, "checks": checks, "metrics": metrics}
-        if args.fix:
-            entry["fixed"] = str(fix(path, spec, args.fix, args.fix_occupancy))
         statuses = [c["status"] for c in checks]
-        if "fail" in statuses or (args.strict and "warn" in statuses):
+        if "fail" in statuses or (args.strict and ("warn" in statuses or "skipped" in statuses)):
             entry["verdict"] = "fail"
             has_fail = True
         elif "warn" in statuses or "skipped" in statuses:
@@ -767,7 +794,7 @@ def main():
     # 验收闸门：机检结论之上再加一道保真卡，缺卡或不通过都算整体失败
     gate = None
     if args.require_review:
-        gate = review_gate(args.images, args.require_review, platform)
+        gate = review_gate(args.images, args.require_review, platform, require_hash=args.require_hash)
         if not gate.get("passed"):
             has_fail = True
 
@@ -783,6 +810,9 @@ def main():
         icon = {"pass": "OK  ", "warn": "WARN", "fail": "FAIL", "skipped": "SKIP"}
         for r in results:
             print(f"\n{r['file']}  ·  {r['platform']}  ·  {r['verdict']}")
+            if r.get("detail"):
+                print(f"  {r['detail']}")
+                continue
             m = r.get("metrics", {})
             if m.get("width"):
                 print(f"  {m['width']}x{m['height']}  {m.get('long_side')}px  {m['bytes']/1024:.0f}KB"
@@ -797,6 +827,8 @@ def main():
         if gate is not None:
             status = "PASS" if gate.get("passed") else "FAIL"
             print(f"\n验收闸门 · {status}")
+            if gate.get("binding", {}).get("status") == "legacy":
+                print("  旧卡仅核对路径，未绑定图片 SHA-256")
             if gate.get("passed"):
                 print(f"  保真 {gate.get('fidelity')}/2 · 总分 {gate.get('total')}")
             else:

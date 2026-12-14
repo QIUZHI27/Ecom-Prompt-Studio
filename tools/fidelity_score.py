@@ -16,7 +16,8 @@
 agent 只填 answers，不填分数、不下结论。分数与结论由本脚本算。
 
 用法：
-  python tools/fidelity_score.py --template > card.json      # 出空白评分卡
+  python tools/fidelity_score.py --template --image out/main.png > card.json
+  python tools/fidelity_score.py old.json --bind-image out/main.png > bound.json
   python tools/fidelity_score.py card.json                   # 算分并输出评分卡
   python tools/fidelity_score.py card.json --json
   python tools/fidelity_score.py --selftest
@@ -24,6 +25,8 @@ agent 只填 answers，不填分数、不下结论。分数与结论由本脚本
 退出码：0 通过（Verified）；1 不通过；2 输入错误。
 """
 import argparse
+import hashlib
+import re
 import json
 import sys
 from pathlib import Path
@@ -92,6 +95,43 @@ def template():
     }
 
 
+def image_sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as file:
+        for block in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def bind_image(card, image):
+    if not isinstance(card, dict):
+        raise ValueError("评分卡必须为 JSON 对象")
+    previous = card.get("image_generated")
+    if previous and (not isinstance(previous, str) or Path(previous.strip()).resolve() != Path(image).resolve()):
+        raise ValueError("评分卡已记录另一张图，请重新评分")
+    digest = image_sha256(image)
+    if "image_sha256" in card and str(card["image_sha256"]).lower() != digest:
+        raise ValueError("已有 SHA-256 与图片不符，请重新评分")
+    return dict(card, image_generated=str(image), image_sha256=digest)
+
+
+def verify_binding(card, require_hash=False):
+    if "image_sha256" not in card:
+        if require_hash:
+            raise ValueError("评分卡缺 image_sha256，请核对原图后使用 --bind-image")
+        return {"status": "legacy", "verified": False}
+    digest = card["image_sha256"]
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+        raise ValueError("image_sha256 必须是 64 位十六进制字符串")
+    path = card.get("image_generated")
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("绑定 SHA-256 时必须填写 image_generated")
+    actual = image_sha256(path.strip())
+    if actual != digest.lower():
+        raise ValueError("图片 SHA-256 与评分卡不符，请重新评分")
+    return {"status": "matched", "verified": True, "sha256": actual}
+
+
 def _norm(value):
     if not isinstance(value, str):
         return None
@@ -115,11 +155,19 @@ def validate(card):
             continue
         if _norm(answers[q]) is None:
             problems.append(f"{q} 的答案非法：{answers[q]!r}（可选 {sorted(ANSWERS)}）")
-    for defect in card.get("defects") or []:
+    for key in answers.keys() - QUESTIONS.keys():
+        problems.append(f"未知问题 {key}")
+    defects = card.get("defects", [])
+    if not isinstance(defects, list):
+        return problems + ["defects 必须是数组"]
+    for defect in defects:
+        if not isinstance(defect, dict):
+            problems.append("缺陷必须是 JSON 对象")
+            continue
         code = str(defect.get("code") or "")
         if code not in VETO_CODES and code not in NON_VETO_CODES:
             problems.append(f"未知缺陷码：{code}")
-        if not str(defect.get("evidence") or "").strip():
+        if not isinstance(defect.get("evidence"), str) or not defect["evidence"].strip():
             problems.append(f"缺陷 {code} 缺 evidence（看到什么）")
     return problems
 
@@ -290,24 +338,33 @@ def main():
     ap.add_argument("card", nargs="?", help="填好的评分卡 JSON；省略则配合 --template 输出空白卡")
     ap.add_argument("--template", action="store_true", help="输出空白评分卡")
     ap.add_argument("--json", action="store_true", help="输出 JSON 结果")
+    ap.add_argument("--image", help="生成模板时同时绑定图片路径和 SHA-256")
+    ap.add_argument("--bind-image", help="将已有卡绑定到已核对的图片，输出新 JSON")
+    ap.add_argument("--require-hash", action="store_true", help="拒绝无哈希的旧评分卡")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
 
     if args.selftest:
         return selftest()
 
-    if args.template or not args.card:
-        print(json.dumps(template(), ensure_ascii=False, indent=2))
-        return 0
-
-    path = Path(args.card)
-    if not path.exists():
-        print(f"评分卡不存在：{path}", file=sys.stderr)
-        return 2
     try:
-        card = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        print(f"评分卡不是合法 JSON：{exc}", file=sys.stderr)
+        if args.template and args.card or args.image and args.card:
+            raise ValueError("新模板请使用 --template --image，旧卡请使用 --bind-image")
+        if not args.card:
+            if args.bind_image or args.require_hash:
+                raise ValueError("请提供评分卡路径")
+            card = template()
+            if args.image:
+                card = bind_image(card, args.image)
+            print(json.dumps(card, ensure_ascii=False, indent=2))
+            return 0
+        card = json.loads(Path(args.card).read_text(encoding="utf-8-sig"))
+        if args.bind_image:
+            bound = bind_image(card, args.bind_image)
+            print(json.dumps(bound, ensure_ascii=False, indent=2))
+            return 0
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"评分卡读取或绑定失败：{exc}", file=sys.stderr)
         return 2
 
     problems = validate(card)
@@ -317,12 +374,24 @@ def main():
         return 2
 
     result = score(card)
+    try:
+        result["binding"] = verify_binding(card, args.require_hash)
+    except (OSError, ValueError) as exc:
+        result["binding"] = {"status": "failed", "verified": False}
+        result["verified"] = False
+        result["verdict_reasons"].append(str(exc))
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(render(card, result))
+        if result["binding"]["status"] == "legacy":
+            print("旧卡未绑定图片 SHA-256，仅核对评分内容")
+        elif result["binding"]["verified"]:
+            print(f"图片 SHA-256 已匹配 {result['binding']['sha256']}")
     return 0 if result["verified"] else 1
 
 
 if __name__ == "__main__":
+    if sys.stdout and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main())
