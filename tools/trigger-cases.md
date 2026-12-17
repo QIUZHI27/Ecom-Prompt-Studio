@@ -2,7 +2,7 @@
 
 用途：技能或路由表改版前后，用同一组输入对比触发与路由是否退化。
 
-**自动化跑法**：CI 与本地都跑 `npx promptfoo@0.124.1 eval -c evals/promptfooconfig.yaml`，用例数据源是 `evals/cases.json`。本文件是同一批用例的人类可读视图，两边由 `python evals/check_cases.py` 校验一致，改用例时两处都要改。
+CI 与本地都运行 `python evals/offline_trigger.py`，通过技能描述和索引离线检查路由。用例源为 `evals/cases.json`。更新时同步修改本表，再用 `python evals/check_cases.py` 核对一致性。
 
 **断言目标**：命中 `ecom-prompt-sop` 的用例断言**原子编号**（`_atoms/aNN.json`），不再断言 SOP 文件路径——原文已拆解归档，原子是唯一执行入口。
 
@@ -81,4 +81,4 @@
 - 用例 27–30 是同台内篇目分流：都是「同一工位有两篇都可能匹配」的场景，检验裁决列是否被逐字执行，而不是凭感觉挑一篇。
 - 原子编号与原文的对应关系见 `ecom-prompt-sop/references/_atoms/index.json`（每条给 id、原标题、工位、任务）。
 - 若某用例连续两次冒烟结果与预期不符，先检查对应 SKILL.md 的 description 与路由判据，再决定是否调整。
-- 文本质量抽检已单独建在 `evals/quality-cases.json`（按 SOP 硬规则评分），图片输出仍人工看。
+- `python evals/test_read_sop.py` 校验读取的规范内容及顺序，成图质量由人工评估。

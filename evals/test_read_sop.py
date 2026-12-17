@@ -32,6 +32,30 @@ class ReaderTests(unittest.TestCase):
             self.assertIn((REF / f"directors/{name}.md").read_text(encoding="utf-8"), result)
             self.assertIn((REF / "_brand-lock.md").read_text(encoding="utf-8"), result)
 
+    def test_scenario_contexts(self):
+        cases = [
+            ("a29", "sku", (), False),
+            ("a13", "reverse", (), False),
+            ("a32", "reverse", (), False),
+            ("a26", "sku", ("a25",), True),
+            ("a12", "reverse", (), False),
+            ("director-detail", "detail", (), False),
+        ]
+        brand = (REF / "_brand-lock.md").read_text(encoding="utf-8")
+        for key, mode, also, series in cases:
+            with self.subTest(key=key):
+                args = [sys.executable, str(ROOT / "scripts/read_sop.py"), key, mode]
+                for extra in also:
+                    args.extend(["--also", extra])
+                if series:
+                    args.append("--series")
+                output = subprocess.check_output(args, encoding="utf-8")
+                self.assertEqual(output.strip(), packet(key, [mode], series, also).strip())
+                headings = [s for s in output.splitlines() if s.startswith("# 任务规范 ")]
+                self.assertEqual(headings, ["# 任务规范 " + k for k in (key, *also)])
+                self.assertEqual(output.count(brand), int(series))
+                self.assertEqual(output.count("## 通用要求"), 1)
+
     def test_native_image_review(self):
         for key, mode in [("director-main", "main"), ("director-detail", "detail"), ("a26", "sku")]:
             with self.subTest(key=key):

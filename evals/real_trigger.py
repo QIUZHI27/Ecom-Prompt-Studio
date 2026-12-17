@@ -1,14 +1,7 @@
 # -*- coding: utf-8 -*-
-"""真实 agent 触发评测：验证装进真实引擎后技能会不会真的被触发。
+"""手动验证真实引擎是否加载已安装的技能，并选择正确的执行路径。
 
-和 evals/ 的现有触发回归不是一回事：那边的做法是把 description 与路由表喂给模型，
-只断言它输出的路由结论；模型本身没有装技能的概念，所以抓不到「装了但没触发」这类问题。
-这一套改动是把同一个技能目录交给真引擎，看它是否自行加载并走到正确原子。
-
-三层分工（借 NVIDIA SkillEvaluator 的分层思路）：
-- Tier 1 静态检查：tools/lint_skills.py，每次提交跑
-- Tier 2 近似触发：evals/，每次 PR 跑，便宜
-- Tier 3 真实触发：本脚本，只在里程碑手动跑，慢且可能计费
+CI 只执行内置判定逻辑的 --selftest。提供 --engine 后才会向外部引擎发送用例，可能计费。
 
 用法：
   # 先看会跑哪些用例、大概花多少（不发请求）
@@ -105,7 +98,7 @@ def run_engine(engine, prompt, timeout):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="真实 agent 触发评测（Tier 3）")
+    ap = argparse.ArgumentParser(description="手动验证真实引擎的技能触发情况")
     ap.add_argument("--engine", help="引擎命令，从 stdin 读提示词、stdout 输出回答")
     ap.add_argument("--limit", type=int, help="只跑前 N 条")
     ap.add_argument("--ids", help="逗号分隔的用例 id，如 1,17,20,23")
@@ -163,7 +156,6 @@ def main():
                 print(f"      {p}")
         print(f"\n{passed}/{len(results)} 通过")
 
-    # 与 evals/README.md 的基线表对比：这里只报告，不擅自改基线
     if passed < len(results):
         print("\n有失败项。真实触发失败通常意味着 description 或路由表在实际引擎里不够强，"
               "而不是用例写错了——先看命中的是哪个技能，再决定改描述还是改判据。", file=sys.stderr)

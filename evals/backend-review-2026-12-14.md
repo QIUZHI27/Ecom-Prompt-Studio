@@ -48,7 +48,6 @@ python -X utf8 tools/atomize.py check
 python -X utf8 evals/test_read_sop.py
 python -X utf8 evals/check_cases.py
 python -X utf8 evals/offline_trigger.py
-node --test evals/test_quality.js
 python -X utf8 tools/gen_fixtures.py --verify
 python -X utf8 tools/package_skill.py --selftest
 ~~~

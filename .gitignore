@@ -1,5 +1,4 @@
 node_modules/
-.promptfoo/
 .env
 *.local
 __pycache__/

@@ -2,6 +2,10 @@
 
 本文件记录对外可见的形态变更。内部细节见 git log。
 
+## 未发布
+
+- 持续集成移除在线模型路由回归和定时文本评分。由 Python 离线验证路由、规范读取和文件归档，无需模型密钥。
+
 ## 3.1.1 — 2026-12-14
 
 - Codex 直接查看商品图、检查单图并逐行识别文字，无需额外安装图片库或配置密钥。看不清的字标为待核。
@@ -32,7 +36,7 @@
 
 - **技能合并**：`skills/` 下只剩 `ecom-prompt-sop/`。新增 `references/directors/`：`main-image.md`（188 行）、`detail-page.md`（235 行）、`platform-rules.md`、两份按用途拆的工具适配（`tool-adaptation-main-image.md` / `-detail-page.md`，因原两份有 95 行实质差异，未强行合并）、`tools/`（五个模型写法文件，原两处逐字节相同，保留一份）。
 - **路由改双路径**：`SKILL.md` 新增「两条执行路径」一节；使用流程第 3 步从「转交别的技能」改为「走本技能内置导演流程」。分流判据本身不变——有品类/动作/细分场景线索走原子路由，裸需求走导演流程。
-- **评测断言加 `path` 维度**：用例期望从 `{skill, atom}` 变为 `{skill, atom, path}`。这是因为合并后裸需求与细分场景命中同一个技能名，只断言技能名会让分流判据变成恒真。`offline_trigger.py`、`assert_route.js`、`real_trigger.py`、`check_cases.py` 同步改；`tools/trigger-cases.md` 的人类视图跟着改，跨文件一致性校验会盯住两边是否漂移。
+- **评测断言加 `path` 维度**：用例期望从 `{skill, atom}` 变为 `{skill, atom, path}`。这是因为合并后裸需求与细分场景命中同一个技能名，只断言技能名会让分流判据变成恒真。`offline_trigger.py`、`real_trigger.py`、`check_cases.py` 等同步改；`tools/trigger-cases.md` 的人类视图跟着改，跨文件一致性校验会盯住两边是否漂移。
 - **`lint_skills.py` 单技能化**：`SKILLS` 从三个减为一个；原先靠「两份 `references/tools/` 逐字节相等」防漂移的断言，改为断言这份唯一副本文件齐全且两条导演流程都指向它。新增导演文件引用校验，并对「某文件已被移除」这类历史说明做行级排除——否则那些文件名会被误判成死引用。
 - **打包白名单**：去掉两个技能目录，`REQUIRED_IN_ZIP` 增加四个导演文件。实测包体 84 文件（原 91），`--verify` 会解压实跑 lint、atomize 与六脚本自检。
 - **README 中英双版**：三技能表换成「一个技能，两条路径」；安装说明从「三个要一起装」改为「整个目录拷过去即可」；目录树同步。
