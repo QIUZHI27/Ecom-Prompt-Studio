@@ -3,11 +3,14 @@
 <p align="center">An e-commerce skill for Codex and Claude Code<br>Turn product photos or descriptions into prompts for each image or video shot.</p>
 
 <p align="center">
-  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.1.1/ecom-prompt-sop-v3.1.1.zip"><strong>Download skill</strong></a> ·
-  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.1.1/Ecom-Prompt-Studio-v3.1.1.zip">Full toolkit</a> ·
-  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/latest">Release notes</a> ·
+  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.4.0/ecom-prompt-sop-v3.4.0.zip"><strong>Download skill</strong></a> ·
+  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.4.0/Ecom-Prompt-Studio-v3.4.0.zip">Full toolkit</a> ·
+  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/tag/v3.4.0">v3.4.0 release notes</a> ·
+  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.4.0/SHA256SUMS.txt">SHA-256</a> ·
   <a href="README.md">简体中文</a>
 </p>
+
+Choose the **skill** to write prompts, review images or transcribe labels in chat. The **full toolkit** includes the skill and local tools for private example search, batch reviews and file recovery.
 
 ## Start with a product photo
 
@@ -23,7 +26,7 @@ Use the prompt in your preferred image generator. Send the result back to Codex 
 
 ## Install the skill
 
-Extract the skill download, place the entire `ecom-prompt-sop` folder in the appropriate directory and start a new session.
+Extract the download, place the entire `ecom-prompt-sop` folder in the appropriate directory and start a new session. In the full toolkit, you’ll find it under `skills/`. Before upgrading, back up any examples or other files you added to your old installation.
 
 | Codex | Claude Code |
 | --- | --- |
@@ -49,15 +52,18 @@ npx skills add QIUZHI27/Ecom-Prompt-Studio --all
 
 ## Local tools
 
-Extract the **full toolkit** and run these Python commands from its root. The first example searches the included Chinese samples for a travel mug on white.
+Use Python 3.12 from the root of the repository or the extracted full toolkit. The first command searches for a travel mug on white. The second runs the example batch.
 
 ```bash
 python tools/corpus.py search --query "保温杯 白底" -n 3
-python tools/batch.py run tools/batch.example.jsonl --results
+python tools/batch.py run tools/batch.example.jsonl --batch-id demo --results
 ```
 
-- **Corpus search** uses SQLite full-text indexing and supports existing JSONL data.
+- **Corpus search** combines read-only examples and a private local collection. Preview a JSONL import with `python tools/corpus.py migrate`.
 - **Review cards** use SHA-256 to bind each review to the exact image.
-- **Batch jobs** run offline by default and retry failures. Run `python tools/batch.py resume` after an interruption.
+- **Batch jobs** recheck changed inputs. Resume with `python tools/batch.py resume --batch-id demo` and read `verdicts` for review outcomes.
+- **Scene rules** apply to prompt assembly, validation and image checks. For example, a secondary Amazon image can keep a wood tabletop while the main image is checked for a white background.
+- **Image checks** run offline by default. Sending images to an OCR service requires both an API key and `--allow-ocr` on the current command. Review skipped text checks manually.
+- **File recovery** starts with `python tools/archive_revision.py "product folder" --pending`. Preview the changes before resuming or rolling back an interrupted revision.
 
 [CLI guide (Chinese)](tools/README.md) · [Evaluations](evals/README.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

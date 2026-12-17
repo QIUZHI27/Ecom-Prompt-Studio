@@ -181,12 +181,17 @@ def validate_prompt(args):
     if args.slots:
         slots = json.loads(Path(args.slots).read_text(encoding="utf-8-sig"))
         rules_engine.check_shape(slots)
-        platform = args.platform or slots.get("platform") or "generic"
-        issues = rules_engine.validate(slots, rules_engine.load_rules(), platform, args.scenario, args.category)
+        rules = rules_engine.load_rules()
+        platform = rules_engine.platform_key(args.platform or slots.get("platform") or "generic")
+        scenario = args.scenario or slots.get("scenario")
+        issues = rules_engine.validate(slots, rules, platform, scenario, args.category)
         out["rules"] = {
             "exit": int(any(i["level"] == "error" for i in issues)), "stderr": "",
             "stdout": rules_engine.format_issues(issues).strip(), "issues": issues, "platform": platform,
         }
+        if not any(i["id"] in ("platform", "scenario") for i in issues):
+            out["rules"]["policy"] = rules_engine.policy_summary(
+                rules_engine.resolve_policy(rules, platform, scenario, args.category or slots.get("category")))
     else:
         out["rules"] = {"skipped": "未提供 --slots，只检查自由文本"}
     return out
@@ -204,7 +209,11 @@ def check_output(args):
         argv.append("--require-hash")
     if getattr(args, "require_review", None):
         argv.extend(["--require-review", args.require_review])
-    result = _run_script("check_image.py", argv, timeout=120)
+    if args.scenario:
+        argv.extend(["--scenario", args.scenario])
+    if args.allow_ocr:
+        argv.append("--allow-ocr")
+    result = _run_script("check_image.py", argv, timeout=120, offline=not args.allow_ocr)
     if result["stdout"]:
         result["report"] = json.loads(result["stdout"])
     elif result["exit"] == 0:
@@ -290,7 +299,9 @@ def build_parser():
     p.add_argument("--slots", help="五槽位 JSON 文件路径；提供后才跑规则引擎")
     p.set_defaults(func=validate_prompt)
 
-    p = sub.add_parser("check-output", help="出图后平台机检")
+    p = sub.add_parser("check-output", help="出图后平台机检", allow_abbrev=False)
+    p.add_argument("--scenario", help="按指定场景检查，省略时沿用平台默认阈值")
+    p.add_argument("--allow-ocr", action="store_true", help="仅本次允许把图片发给配置的在线 OCR 服务")
     p.add_argument("image", help="图片路径")
     p.add_argument("--platform", required=True, help="平台 id，如 amazon、taobao、tmall")
     p.add_argument("--strict", action="store_true", help="严格模式：警告或跳过检查也算失败")

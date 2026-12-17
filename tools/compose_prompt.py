@@ -20,13 +20,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-try:
-    from check_image import ALIASES, PLATFORMS
-except ImportError:  # 平台补充是增强项，缺了不影响组装
-    ALIASES, PLATFORMS = {}, {}
-
 from slop_check import check as slop_check
-from rules_engine import as_text, check_shape, load_rules, validate as rules_validate
+from rules_engine import (as_text, check_injection, check_shape, load_rules, policy_summary,
+                          resolve_policy, validate as rules_validate, white_clause)
 
 REQUIRED = ["subject", "constraints"]
 OPTIONAL = ["scene", "details", "usecase"]
@@ -52,23 +48,18 @@ TEMPLATE = {
 }
 
 
-def platform_clause(name):
-    """把机检基线翻译成一句平台约束，补在用途段末尾。"""
-    key = ALIASES.get(name, name)
-    spec = PLATFORMS.get(key)
-    if not spec:
-        return ""
+def platform_clause(spec):
     parts = []
     if spec.get("ratio"):
         parts.append(f"画面比例 {spec['ratio'][0]}:{spec['ratio'][1]}")
     if spec.get("white_bg"):
-        parts.append(f"背景纯白 RGB(255,255,255)，产品占画面约 {spec['occupancy_min']:.0%}，四周留白收紧")
+        parts.append(white_clause(spec))
     if not spec.get("text_allowed"):
-        parts.append("首图不得出现文字、水印、边框与促销角标")
+        parts.append("不得新增文字、水印、边框与促销角标")
     return "；".join(parts) + "。" if parts else ""
 
 
-def compose(slots, platform=None):
+def compose(slots, platform=None, scenario=None, *, rules=None):
     """按固定顺序组装，返回 (提示词, 警告列表)。缺必填项抛 ValueError。"""
     check_shape(slots)
     missing = [k for k in REQUIRED if not as_text(slots.get(k))]
@@ -95,19 +86,15 @@ def compose(slots, platform=None):
             warnings.append(f"槽位 {key} 为空，成品会缺少{SEGMENT_LABEL[key]}层")
 
     usecase = as_text(slots.get("usecase"))
-    pf = platform or slots.get("platform") or "generic"
-    clause = platform_clause(pf)
+    spec = resolve_policy(rules or load_rules(), platform or slots.get("platform") or "generic",
+                          scenario or slots.get("scenario"))
+    check_injection(spec, slots)
+    clause = platform_clause(spec)
     if clause:
         if usecase:
             blocks[-1] = f"{SEGMENT_LABEL['usecase']}：{usecase}。{clause}"
         else:
             blocks.append(f"{SEGMENT_LABEL['usecase']}：{clause}")
-
-    # 交叉校验：平台要纯白，场景却写了非白材质，多半是把辅图当首图了
-    spec = PLATFORMS.get(ALIASES.get(pf, pf)) or {}
-    scene_text = as_text(slots.get("scene"))
-    if spec.get("white_bg") and scene_text and "白" not in scene_text:
-        warnings.append("该平台要求纯白背景，场景槽位未提白色；若这张是首图请改白底，辅图不受此限")
 
     blocks.append(f"约束：{as_text(slots.get('constraints'))}")
     return "\n\n".join(blocks), warnings
@@ -156,7 +143,7 @@ def main():
     ap.add_argument("slots", nargs="?", help="槽位 JSON 文件；不传读 stdin")
     ap.add_argument("--template", action="store_true", help="输出空白模板 JSON")
     ap.add_argument("--platform", help="平台名，自动补比例与白底约束")
-    ap.add_argument("--scenario", help="场景名（首图/辅图/详情页单屏等），配 --rules 用来校验必填槽位")
+    ap.add_argument("--scenario", help="场景名（首图/辅图/详情页单屏等），决定适用的平台要求")
     ap.add_argument("--category", help="品类名，配 --rules 用来校验禁用宣称")
     ap.add_argument("--rules", action="store_true", help="组装后跑判据规则校验（_rules/ 下的三个规则文件）")
     ap.add_argument("--json", action="store_true", help="输出 JSON（含提示词、警告、自查结果）")
@@ -179,8 +166,13 @@ def main():
         return 1
 
     try:
-        text, warnings = compose(slots, args.platform)
-    except ValueError as e:
+        check_shape(slots)
+        rules = load_rules()
+        platform = args.platform or slots.get("platform") or "generic"
+        scenario = args.scenario or slots.get("scenario")
+        text, warnings = compose(slots, platform, scenario, rules=rules)
+        policy = resolve_policy(rules, platform, scenario, args.category or slots.get("category"))
+    except (OSError, ValueError, KeyError, TypeError) as e:
         print(str(e), file=sys.stderr)
         return 1
 
@@ -192,12 +184,8 @@ def main():
 
     rule_issues = []
     if args.rules:
-        platform = args.platform or slots.get("platform") or "generic"
         try:
-            rule_issues = rules_validate(
-                slots, load_rules(), ALIASES.get(platform, platform),
-                args.scenario, args.category,
-            )
+            rule_issues = rules_validate(slots, rules, platform, scenario, args.category)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             print(f"规则校验失败：{exc}", file=sys.stderr)
             return 1
@@ -205,7 +193,8 @@ def main():
             warnings.append(f"[{i['level']}] {i['detail']}" + (f" → {i['hint']}" if i.get("hint") else ""))
 
     if args.json:
-        print(json.dumps({"prompt": text, "warnings": warnings, "issues": issues, "rules": rule_issues}, ensure_ascii=False, indent=2))
+        print(json.dumps({"prompt": text, "warnings": warnings, "issues": issues,
+                          "rules": rule_issues, "policy": policy_summary(policy)}, ensure_ascii=False, indent=2))
     else:
         print(text)
         for w in warnings:

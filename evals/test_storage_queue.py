@@ -169,26 +169,28 @@ class Queue(LocalCase):
         first = self.command("run", path, "--limit", 1)
         self.assertEqual(first["counts"], {"succeeded": 1, "pending": 1})
         second = self.command("resume", path, "--results", expected=1)
-        self.assertEqual((second["enqueued"], second["executed"]), (0, 2))
+        self.assertEqual((second["enqueued"], second["executed"]), (0, 1))
         self.assertEqual(second["jobs"][0]["output"]["hits"][0]["atom"], "a21")
-        self.assertEqual([h["state"] for h in second["jobs"][1]["history"]], ["retry", "failed"])
+        self.assertEqual([h["verdict"] for h in second["jobs"][1]["history"]], ["input_error"])
         self.assertEqual(self.command("resume", expected=1)["executed"], 0)
+        self.assertEqual(self.command("resume", "--retry-failed", expected=1)["executed"], 1)
         (self.root / "p.txt").write_text("纯白背景，瓶身直立", encoding="utf8")
-        done = self.command("resume", "--retry-failed", "--results")
+        done = self.command("resume", "--results")
         self.assertEqual(done["counts"], {"succeeded": 2})
         self.assertEqual(done["executed"], 1)
         self.assertEqual(len(done["jobs"][0]["history"]), 1)
         self.assertEqual(len(done["jobs"][1]["history"]), 3)
         self.assertEqual(self.command("run", path)["executed"], 0)
 
-    def test_invalid_manifest_atomic_and_conflict(self):
+    def test_invalid_manifest_atomic_and_batches_by_path(self):
         for bad in (self.query, dict(self.check, command="shell"), dict(self.check, max_attempts=0),
                     dict(self.check, args="--file a"), dict(self.check, args=["--file", "p", "--selftest"])):
             self.command("enqueue", self.write("bad.json", [self.query, bad]), expected=2)
             self.assertEqual(self.command("status")["total"], 0)
-        self.command("enqueue", self.write("ok.json", self.query))
-        self.command("enqueue", self.write("conflict.json", [self.check, dict(self.query, timeout=1)]), expected=2)
-        self.assertEqual(self.command("status")["total"], 1)
+        first = self.command("enqueue", self.write("ok.json", self.query))
+        other = self.command("enqueue", self.write("other.json", [self.check, dict(self.query, timeout=1)]))
+        self.assertNotEqual(first["batch_id"], other["batch_id"])
+        self.assertEqual(self.command("status")["total"], 3)
 
     def test_abrupt_exit_and_single_runner(self):
         self.command("enqueue", self.write("q.json", [self.query]))
@@ -224,6 +226,8 @@ class Queue(LocalCase):
             result = batch.execute(spec, False)
             self.assertNotIn("DEEPSEEK_API_KEY", runner.call_args.kwargs["env"])
             self.assertEqual(result[0], -1)
+            self.assertFalse(result.transient)
+        result = batch.Result(1, None, "服务限流", "system_error", transient=True)
         self.command("enqueue", self.write("q.json", [dict(self.query, retry_delay=3)]))
         with closing(sqlite3.connect(self.db)) as db, patch("batch.time.time", return_value=100) as now:
             db.row_factory = sqlite3.Row

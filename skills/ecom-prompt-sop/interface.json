@@ -1,8 +1,9 @@
 {
   "schema": "ecom-prompt-studio/skill-interface@1",
   "name": "ecom-prompt-sop",
-  "version": "1.1.1",
-  "updated_at": "2026-12-14",
+  "version": "1.2.0",
+  "toolkit_version": "3.4.0",
+  "updated_at": "2026-12-17",
   "note": "先按 SKILL.md 选路径，索引提供篇目信息。单独安装可运行 scripts/read_sop.py，tools/ 命令仅在完整仓库根目录运行。",
   "intent": {
     "job_to_be_done": "仅看图、检查单图或识别文字时直接回答。提示词任务按原子或导演流程逐张、逐屏或逐镜交付。",
@@ -74,7 +75,7 @@
       "when": "要核对某条具体判据（如「白底」「露脸」）出自哪篇"
     },
     {
-      "command": "python tools/cli.py validate-prompt --file <路径> [--slots <槽位文件>] [--platform <平台>]",
+      "command": "python tools/cli.py validate-prompt --file <路径> [--slots <槽位文件>] [--platform <平台>] [--scenario <场景>]",
       "returns": "JSON 含 slop.issues，提供槽位后含 rules.issues，否则标记 rules.skipped。错误返回非零退出码",
       "when": "提示词定稿前自检"
     },
@@ -84,14 +85,19 @@
       "when": "仅在用户要求生成带 SHA-256 的评分卡时使用"
     },
     {
-      "command": "python tools/corpus.py search --query <关键词> --json [--db <数据库>]",
-      "returns": "相似语料与评分，无匹配退出码为 1",
+      "command": "python tools/corpus.py search --query <关键词> --json [--subject <商品>] [--scenario <场景>] [--category <品类>] [--db <数据库>]",
+      "returns": "默认合并私库与公共样例，指定独立库时只搜该库。无匹配退出码为 1",
       "when": "按标题、标签和正文检索已验证的范例"
     },
     {
-      "command": "python tools/batch.py run <清单> [--db <队列>] [--results]",
-      "returns": "任务状态统计和可选的逐项报告",
-      "when": "批量执行离线工具。中断后用 resume，已成功的任务无需重跑"
+      "command": "python tools/batch.py run <清单> [--batch-id <批次>] [--db <队列>] [--results]",
+      "returns": "counts 表示执行状态，verdicts 表示验收结论。needs_review 仍需人工复核",
+      "when": "分批执行离线工具。相同输入复用结果，改稿后重验。多批次恢复时显式指定批次"
+    },
+    {
+      "command": "python tools/archive_revision.py <交付目录> --pending",
+      "returns": "未完成的归档版本。用 --verify 核对备份，--recover 预览恢复",
+      "when": "换版中断或存在尚未核对的文件时"
     }
   ],
   "gates": [

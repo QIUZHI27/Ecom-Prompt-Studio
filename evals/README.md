@@ -1,10 +1,10 @@
 # 离线评测
 
-GitHub Actions 的 `skill-eval` 在相关改动推送到主分支、拉取请求更新或手动运行时执行静态检查。所有自动测试均在本地进程内判定结果，无需模型凭据。图片相关工具的自测使用 Pillow、合成样本和模拟响应。
+GitHub Actions 的 `skill-eval` 在 Windows 和 Ubuntu 上执行离线检查。所有自动测试均在本地进程内判定结果，无需模型凭据。图片相关工具的自测使用 Pillow、合成样本和模拟响应。
 
 ## 运行检查
 
-在仓库根目录使用 Python 3.12 或更高版本运行以下命令。
+以下清单面向源码仓库，在根目录用 Python 3.12 执行。下载版完整工具包仅包含下表的前两条检查和各工具自测。运行 `python tools/package_skill.py --selftest` 可在临时目录构建两种包并验证安装后的入口。独立技能包仅包含技能和许可。
 
 | 命令 | 校验内容 |
 |---|---|
@@ -16,8 +16,13 @@ GitHub Actions 的 `skill-eval` 在相关改动推送到主分支、拉取请求
 | `python evals/test_archive_revision.py` | 多文件归档、版本递增、冲突检测和异常回退 |
 | `python evals/test_backend.py` | 后端命令、语料、图片检查和打包 |
 | `python evals/test_storage_queue.py` | SQLite、评分卡和队列恢复 |
+| `python evals/test_corpus_private.py` | 公开样例与私库、恢复预览、旧语料迁移、跨品类检索 |
+| `python evals/test_batch_revision.py` | 批次、内容摘要、历史任务、联网授权和重试分类 |
+| `python evals/test_archive_recovery.py` | 子进程强制退出、续跑、回退和人工改动保护 |
+| `python evals/test_policy.py` | 平台与场景组合、跨命令一致性、模拟 OCR |
+| `python evals/test_release.py` | 两种发布包的范围、默认私库隔离和未审核样例拦截 |
 
-完整命令见 [静态检查工作流](../.github/workflows/skill-eval.yml)。离线路由使用技能描述、关键词和结构化索引，结果只反映规则对这些输入的匹配情况。成图质量需要单独检查。
+完整命令见 [静态检查工作流](https://github.com/QIUZHI27/Ecom-Prompt-Studio/blob/main/.github/workflows/skill-eval.yml)。离线路由使用技能描述、关键词和结构化索引，结果只反映规则对这些输入的匹配情况。成图质量需要单独检查。
 
 ## 维护路由用例
 

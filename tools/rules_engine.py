@@ -16,6 +16,7 @@
 """
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -24,11 +25,109 @@ RULES_DIR = HERE.parent / "skills" / "ecom-prompt-sop" / "references" / "_rules"
 
 # 文案类关键词：平台禁文字时，槽位里出现这些词说明准备在画面里写字
 TEXT_HINTS = ["主标题", "副标题", "卖点文字", "图内文字", "文案", "促销语", "角标文字", "价格", "折扣"]
-# 白底平台的场景描述里，出现这些材质说明背景不是白的
-NONWHITE_HINTS = ["亚麻", "木", "石", "水泥", "墙", "布", "绒", "皮", "砖", "草", "沙滩", "天空", "街", "室内", "咖啡"]
+# 只根据明确的背景、台面或环境判断，商品自身的颜色和材质不代表背景。
+NONWHITE_BACKGROUND = re.compile(
+    r"(?:亚麻|木[纹质制]?|大理石|水泥|砖|丝绒|[黑灰红橙黄绿蓝紫粉棕金银]色?|透明|渐变)"
+    r"(?:的|作|作为)?(?:背景|底色?|桌面|台面|地板|墙面)|沙滩|草地|街景|咖啡馆"
+)
 EVIDENCE_PLACEHOLDER = ["待补充", "待确认", "待核对", "以实物为准", "占位"]
 # 否定表述：「不出现水印」「禁止水印」是正确写法，不能算违规
 NEGATIONS = ["不", "禁", "无", "避免", "勿", "别", "除"]
+
+
+ALIASES = {
+    "amazon-us": "amazon", "amazon.com": "amazon", "亚马逊": "amazon",
+    "tiktok": "tiktok-shop", "tk": "tiktok-shop",
+    "pdd": "temu", "拼多多": "temu",
+    "tb": "taobao", "淘宝": "taobao", "天猫": "tmall",
+    "京东": "jd",
+    "lazada": "shopee", "虾皮": "shopee",
+    "抖音": "douyin", "小红书": "xiaohongshu",
+    "独立站": "shopify",
+}
+
+
+def platform_key(value):
+    if not isinstance(value, str):
+        raise ValueError("platform 必须是字符串")
+    key = value.strip().lower()
+    return ALIASES.get(key, key)
+
+
+def resolve_policy(rules, platform="generic", scenario=None, category=None):
+    """平台表默认描述货架图。非首图只继承通用约束和本场景明确规定的内容。"""
+    key = platform_key(platform)
+    if key not in rules["platform"]["platforms"]:
+        raise ValueError(f"未知平台 {platform}")
+    spec = dict(rules["platform"]["platforms"][key])
+    if scenario is not None:
+        scene = rules["scenario"]["scenarios"].get(scenario)
+        if scene is None:
+            raise ValueError(f"未知场景 {scenario}")
+        if scenario == "首图":
+            spec["text_allowed"] = spec["text_allowed"] and scene.get("text_allowed", True)
+        else:
+            spec.update(white_bg=scenario == "白底图", ratio=None, occupancy_min=None,
+                        text_allowed=scene.get("text_allowed", True))
+    spec["platform"] = key
+    spec["scenario"] = scenario
+    spec["sources"] = {"platform.json": rules["platform"].get("version")}
+    if scenario is not None:
+        spec["sources"]["scenario.json"] = rules["scenario"].get("version")
+    if category is not None:
+        spec["sources"]["category.json"] = rules["category"].get("version")
+        spec["category"] = category
+    return spec
+
+
+def policy_summary(spec):
+    return {key: spec[key] for key in ("platform", "scenario", "category", "white_bg", "ratio",
+                                      "occupancy_min", "text_allowed", "sources") if key in spec}
+
+
+def white_clause(spec):
+    if not spec.get("white_bg"):
+        return ""
+    clause = "背景纯白 RGB(255,255,255)"
+    if spec.get("occupancy_min"):
+        clause += f"，产品占画面约 {spec['occupancy_min']:.0%}，四周留白收紧"
+    return clause
+
+
+def background_conflict(spec, scene):
+    if not spec.get("white_bg"):
+        return False
+    if re.search(r"(?:不要|不用|禁止|避免|非)(?:纯)?白色?(?:背景|底)", scene):
+        return True
+    return any(occurs_positively(scene, match[0]) for match in NONWHITE_BACKGROUND.finditer(scene))
+
+
+def policy_conflicts(spec, slots):
+    """校验和组装共用同一组冲突判据，校验返回全部问题，组装在第一处停止。"""
+    layout = "\n".join(as_text(slots.get(k)) for k in ("scene", "constraints", "usecase"))
+    if background_conflict(spec, layout):
+        yield "bg-conflict", "场景与纯白背景要求冲突", "检查场景选择或调整背景"
+    text = layout + "\n" + as_text(slots.get("details"))
+    if not spec["text_allowed"]:
+        for word in TEXT_HINTS:
+            if occurs_positively(text, word):
+                yield "platform-text", f"当前场景不允许新增文字，槽位里出现「{word}」", "调整场景或移除新增文案"
+                break
+    if spec.get("ratio"):
+        w, h = spec["ratio"]
+        for match in re.finditer(r"(?<!\d)(\d{1,2})\s*[:：]\s*(\d{1,2})(?!\d)", text):
+            prefix = text[:match.start()].rstrip()
+            if prefix.endswith(("时间", "时刻", "上午", "下午", "早上", "晚上", "表盘")):
+                continue
+            if int(match[1]) * h != int(match[2]) * w and occurs_positively(text, match[0]):
+                yield "ratio-conflict", f"指定比例 {match[0]} 与平台要求 {w}:{h} 冲突", "核对画面比例或更换场景"
+                break
+
+
+def check_injection(spec, slots):
+    """不把默认要求拼接到已知相互冲突的用户要求后。"""
+    for _, detail, hint in policy_conflicts(spec, slots):
+        raise ValueError(f"{detail}，{hint}")
 
 
 def _clause_at(text, idx):
@@ -85,8 +184,9 @@ def check_shape(slots):
             continue
         if not isinstance(value, (list, tuple)) or not all(isinstance(x, str) for x in value):
             raise ValueError(f"槽位 {key} 必须是字符串或字符串数组")
-    if slots.get("platform") is not None and not isinstance(slots["platform"], str):
-        raise ValueError("platform 必须是字符串")
+    for key in ("platform", "scenario", "category"):
+        if slots.get(key) is not None and not isinstance(slots[key], str):
+            raise ValueError(f"{key} 必须是字符串")
 
 
 def as_text(value):
@@ -117,45 +217,32 @@ def validate(slots, rules, platform="generic", scenario=None, category=None):
     def add(level, cid, detail, hint=""):
         issues.append({"level": level, "id": cid, "detail": detail, "hint": hint})
 
-    pf = rules["platform"]["platforms"].get(platform)
-    if not pf:
-        add("error", "platform", f"未知平台 {platform}", "用 --list platform 查看可用值")
+    scenario = scenario or slots.get("scenario")
+    category = category or slots.get("category")
+    try:
+        pf = resolve_policy(rules, platform, scenario, category)
+    except ValueError as exc:
+        key = "platform" if platform_key(platform) not in rules["platform"]["platforms"] else "scenario"
+        add("error", key, str(exc), f"用 --list {key} 查看可用值")
+        return issues
 
     text = all_text(slots)
-    scene = as_text(slots.get("scene"))
-    detail = as_text(slots.get("details"))
-
     # 场景必填槽位
     if scenario:
-        sc = rules["scenario"]["scenarios"].get(scenario)
-        if not sc:
-            add("error", "scenario", f"未知场景 {scenario}", "用 --list scenario 查看可用值")
-        else:
-            for slot in sc.get("slot_required", []):
-                if not as_text(slots.get(slot)):
-                    add("error", "slot", f"场景「{scenario}」要求槽位 {slot}，当前为空", "补上该槽位或用 --inject 看去哪补")
-            for word in sc.get("forbid", []):
-                if occurs_positively(text, word):
-                    add("warn", "scene-forbid", f"场景「{scenario}」禁止「{word}」，但槽位里出现了", "确认是否真的需要；首图类禁项通常不能保留")
-            if sc.get("text_allowed") is False:
-                for hint in TEXT_HINTS:
-                    if occurs_positively(detail + "\n" + as_text(slots.get("usecase")), hint):
-                        add("warn", "text", f"场景「{scenario}」不允许图内文字，槽位里出现「{hint}」", "文字挪到辅图或详情页")
-                        break
-            if sc.get("min_info_blocks") and len([1 for k in ("details", "usecase") if as_text(slots.get(k))]) < 2:
-                add("warn", "density", f"场景「{scenario}」要求至少 {sc['min_info_blocks']} 个信息层级，details 与 usecase 至少都要写", "补信息模块或改场景")
+        sc = rules["scenario"]["scenarios"][scenario]
+        for slot in sc.get("slot_required", []):
+            if not as_text(slots.get(slot)):
+                add("error", "slot", f"场景「{scenario}」要求槽位 {slot}，当前为空", "补上该槽位或用 --inject 看去哪补")
+        for word in sc.get("forbid", []):
+            if occurs_positively(text, word):
+                add("warn", "scene-forbid", f"场景「{scenario}」禁止「{word}」，但槽位里出现了", "确认是否真的需要；首图类禁项通常不能保留")
+        if sc.get("min_info_blocks") and not all(as_text(slots.get(k)) for k in ("details", "usecase")):
+            add("warn", "density", f"场景「{scenario}」要求至少 {sc['min_info_blocks']} 个信息层级，details 与 usecase 至少都要写", "补信息模块或改场景")
 
-    # 平台白底 vs 场景描述
-    if pf and pf.get("white_bg") and scene:
-        if "白" not in scene and any(w in scene for w in NONWHITE_HINTS):
-            add("warn", "bg-conflict", f"{pf['label']} 要求纯白背景，但场景写了非白材质", "首图请改白底；这是辅图则忽略本条")
-
-    # 平台禁文字 vs 细节里带文案
-    if pf and not pf.get("text_allowed") and detail:
-        for hint in TEXT_HINTS:
-            if occurs_positively(detail, hint):
-                add("warn", "platform-text", f"{pf['label']} 首图不允许文字，细节里出现「{hint}」", "改到辅图，或确认这是辅图任务")
-                break
+    for cid, detail, hint in policy_conflicts(pf, slots):
+        if cid == "platform-text" and scenario and sc.get("text_allowed") is False:
+            add("warn", "text", f"场景「{scenario}」不允许图内文字", "文字挪到辅图或详情页")
+        add("warn", cid, f"{pf['label']} {detail}", hint)
 
     # 品类禁用宣称
     if category:
@@ -183,20 +270,22 @@ def inject(slots, rules, platform="generic", scenario=None):
     check_shape(slots)
     out = dict(slots)
     notes = []
-    pf = rules["platform"]["platforms"].get(platform) or {}
+    scenario = scenario or slots.get("scenario")
+    pf = resolve_policy(rules, platform, scenario)
+    check_injection(pf, slots)
     sc = (rules["scenario"]["scenarios"].get(scenario) or {}) if scenario else {}
 
     cons = out.get("constraints")
     cons_list = list(cons) if isinstance(cons, (list, tuple)) else ([cons] if cons else [])
 
     if pf.get("white_bg"):
-        add = f"背景纯白 RGB(255,255,255)，产品占画面约 {int(pf.get('occupancy_min', 0.85) * 100)}%，四周留白收紧"
+        add = white_clause(pf)
         if not any("纯白" in str(c) for c in cons_list):
             cons_list.append(add)
             notes.append("补平台白底与占比约束")
     if pf and not pf.get("text_allowed"):
         if not any("文字" in str(c) for c in cons_list):
-            cons_list.append("首图不出现文字、水印、边框与促销角标")
+            cons_list.append("不出现文字、水印、边框与促销角标")
             notes.append("补平台禁文字约束")
     for word in sc.get("forbid", []):
         if not any(word in str(c) for c in cons_list):
@@ -219,8 +308,11 @@ def selftest():
     if validate(ok, rules, "amazon", "首图"):
         fails.append(f"合规槽位被误报：{validate(ok, rules, 'amazon', '首图')}")
 
-    # 2) 白底平台 + 非白场景 → warn
-    i2 = validate({"subject": "杯子", "scene": "亚麻台面与木质背景", "constraints": ["不出现文字"]}, rules, "amazon", "辅图")
+    # 2) 白底首图与非白场景冲突，辅图不套用首图条件
+    test = {"subject": "杯子", "scene": "亚麻台面与木质背景", "constraints": ["不出现文字"]}
+    i2 = validate(test, rules, "亚马逊", "首图")
+    if any(x["id"] == "bg-conflict" for x in validate(test, rules, "amazon", "辅图")):
+        fails.append("辅图错误继承首图白底")
     if not any(x["id"] == "bg-conflict" for x in i2):
         fails.append(f"白底冲突未命中：{i2}")
 
@@ -303,19 +395,18 @@ def main(argv=None):
     try:
         slots = json.loads(Path(target).read_text(encoding="utf-8-sig"))
         check_shape(slots)
-        args.platform = args.platform or slots.get("platform") or "generic"
+        args.platform = platform_key(args.platform or slots.get("platform") or "generic")
+        args.scenario = args.scenario or slots.get("scenario")
     except (OSError, ValueError) as e:
         print(f"槽位读取失败：{e}", file=sys.stderr)
         return 2
 
     if args.inject:
-        if args.platform not in rules["platform"]["platforms"]:
-            print(f"未知平台 {args.platform}", file=sys.stderr)
+        try:
+            out, notes = inject(slots, rules, args.platform, args.scenario)
+        except ValueError as e:
+            print(e, file=sys.stderr)
             return 2
-        if args.scenario and args.scenario not in rules["scenario"]["scenarios"]:
-            print(f"未知场景 {args.scenario}", file=sys.stderr)
-            return 2
-        out, notes = inject(slots, rules, args.platform, args.scenario)
         if args.json:
             print(json.dumps({"slots": out, "notes": notes}, ensure_ascii=False, indent=2))
         else:

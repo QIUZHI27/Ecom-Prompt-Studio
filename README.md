@@ -3,11 +3,14 @@
 <p align="center">给 Codex 和 Claude Code 的电商视觉技能<br>根据商品实拍或描述，生成主图、详情页、SKU 图和视频分镜提示词。</p>
 
 <p align="center">
-  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.1.1/ecom-prompt-sop-v3.1.1.zip"><strong>下载技能包</strong></a> ·
-  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.1.1/Ecom-Prompt-Studio-v3.1.1.zip">完整工具包</a> ·
-  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/latest">版本说明</a> ·
-  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/blob/main/README.en.md">English</a>
+  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.4.0/ecom-prompt-sop-v3.4.0.zip"><strong>下载技能包</strong></a> ·
+  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.4.0/Ecom-Prompt-Studio-v3.4.0.zip">完整工具包</a> ·
+  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/tag/v3.4.0">v3.4.0 更新说明</a> ·
+  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.4.0/SHA256SUMS.txt">SHA-256</a> ·
+  <a href="README.en.md">English</a>
 </p>
+
+在对话里写提示词、看图或抄录标签，下载**技能包**即可。要在电脑上检索私有语料、批量复核改稿或恢复旧稿，请下载**完整工具包**，其中已包含技能。
 
 ## 从一张商品照开始
 
@@ -23,7 +26,7 @@
 
 ## 安装技能
 
-解压技能包，把整个 `ecom-prompt-sop` 文件夹放进下列目录之一，开启新会话即可。
+解压后把整个 `ecom-prompt-sop` 文件夹放进下列目录之一，开启新会话即可。使用完整工具包时，可在 `skills/` 下找到这个文件夹。升级前先备份旧目录中自行添加的语料和其他文件。
 
 | Codex | Claude Code |
 | --- | --- |
@@ -49,15 +52,18 @@ npx skills add QIUZHI27/Ecom-Prompt-Studio --all
 
 ## 本地工具
 
-需要检索语料、保存评分卡或批量处理时，解压**完整工具包**，在根目录用 Python 运行。
+在完整工具包或仓库根目录使用 Python 3.12 运行。第一条命令搜索保温杯的白底图范例，第二条运行示例批次。
 
 ```bash
 python tools/corpus.py search --query "保温杯 白底" -n 3
-python tools/batch.py run tools/batch.example.jsonl --results
+python tools/batch.py run tools/batch.example.jsonl --batch-id demo --results
 ```
 
-- **语料检索**　SQLite 全文检索，兼容原有 JSONL。
+- **语料检索**　新增范例保存在个人数据目录。默认查询同时检索公共样例，旧 JSONL 可先用 `python tools/corpus.py migrate` 预览。
 - **保真评分卡**　用 SHA-256 将复核记录绑定到具体图片。
-- **批量任务**　默认离线运行，失败自动重试，中断后用 `python tools/batch.py resume` 继续。
+- **批量任务**　按批次隔离，改稿自动重验。用 `python tools/batch.py resume --batch-id demo` 续跑，查看 `verdicts` 确认验收结论。
+- **场景规则**　组装、校验和图片检查共用场景规则。例如，亚马逊辅图可以保留浅木桌面，首图仍按白底要求检查。
+- **图片检查**　命令行默认离线。只有本次明确指定 `--allow-ocr` 并配置密钥后，才会向在线服务发送图片。跳过的文字检查仍需人工核对。
+- **文件归档**　多份文件换版中断后，用 `python tools/archive_revision.py "款目录" --pending` 查找未完成版本，再预览继续或回退的影响。
 
 [命令手册](tools/README.md) · [评测方法](evals/README.md) · [更新记录](CHANGELOG.md) · [MIT 许可](LICENSE)

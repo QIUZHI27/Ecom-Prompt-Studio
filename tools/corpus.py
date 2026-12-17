@@ -5,36 +5,58 @@
 把验证过的提示词连同平台、品类、场景、机检结果、人工评分一起存下来，下次同类任务先检索 top-k
 作为 few-shot 范例，比让模型从零想更稳。
 
-默认 SQLite 与 entries.jsonl 同步。--db 指定独立数据库，import-jsonl / export-jsonl 迁移。
+默认写入用户私库，检索时合并只读公开样例。--db 指定独立数据库。
 
 用法：
   python tools/corpus.py add --title "保温杯 Amazon 白底首图" --prompt-file p.txt \\
       --platform amazon --category 百货杯壶 --scenario 首图 --score 8 --tags 白底,主图
   python tools/corpus.py search --query "保温杯 白底主图" -n 3
   python tools/corpus.py fewshot --query "保温杯 白底主图" -n 2
+  python tools/corpus.py migrate                  # 预览旧 JSONL，--apply 才导入
+  python tools/corpus.py health
+  python tools/corpus.py recover --previous       # 预览上一版，--apply 才恢复
   python tools/corpus.py list
   python tools/corpus.py --selftest
 
 退出码：0 正常；1 无结果或自检失败；2 输入错误。
 """
 import argparse
+import hashlib
 import heapq
 import json
+import os
+import re
+import shutil
 import sqlite3
 import sys
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 if __package__:
-    from .storage import write_text_atomic, writer_lock
+    from .storage import staged_path, write_text_atomic, writer_lock
 else:
     if sys.flags.isolated:
         sys.path.insert(0, str(HERE))
-    from storage import write_text_atomic, writer_lock
+    from storage import staged_path, write_text_atomic, writer_lock
 
-CORPUS_DIR = HERE.parent / "skills" / "ecom-prompt-sop" / "references" / "_corpus"
+
+def data_home():
+    override = os.environ.get("ECOM_PROMPT_HOME")
+    if override:
+        return Path(override).expanduser().resolve()
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local"
+        return Path(base) / "Ecom-Prompt-Studio"
+    if sys.platform == "darwin":
+        return Path.home() / "Library/Application Support/Ecom-Prompt-Studio"
+    base = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"
+    return Path(base) / "ecom-prompt-studio"
+
+
+PUBLIC = HERE.parent / "skills/ecom-prompt-sop/references/_corpus/entries.jsonl"
+CORPUS_DIR = data_home() / "corpus"
 ENTRIES = CORPUS_DIR / "entries.jsonl"
 
 
@@ -70,7 +92,7 @@ def validate_entry(entry, ids):
             raise ValueError(f"{key} 必须是非空字符串")
     if entry["id"] in ids:
         raise ValueError(f"id 已存在：{entry['id']}")
-    for key in ("platform", "category", "scenario"):
+    for key in ("platform", "category", "scenario", "subject"):
         if entry.get(key) is not None and not isinstance(entry[key], str):
             raise ValueError(f"{key} 必须是字符串")
     tags = entry.get("tags", [])
@@ -102,17 +124,65 @@ def load():
     return list(iter_entries(ENTRIES))
 
 
+def _serialize(entries):
+    return "".join(json.dumps(e, ensure_ascii=False, allow_nan=False) + "\n" for e in entries)
+
+
 def save(entries):
-    text = "".join(json.dumps(e, ensure_ascii=False, allow_nan=False) + "\n" for e in entries)
-    write_text_atomic(ENTRIES, text)
+    write_text_atomic(ENTRIES, _serialize(entries))
 
 
-def _stamp():
+def _publish(rows, stamp):
+    with staged_path(ENTRIES) as temp:
+        with temp.open("w", encoding="utf8", newline="\n") as f:
+            f.write(_serialize(rows))
+            f.flush()
+            os.fsync(f.fileno())
+        digest = _stamp(temp)
+        if stamp != _stamp():
+            raise ValueError("写入期间语料文件发生变化，已取消录入")
+    return digest
+
+
+def _stamp(path=None):
+    # 外部恢复操作可能保留文件长度和修改时间。
     try:
-        stat = ENTRIES.stat()
+        with (path or ENTRIES).open("rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
     except FileNotFoundError:
         return "missing"
-    return f"{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}"
+
+
+def _previous():
+    return CORPUS_DIR / "previous.jsonl"
+
+
+def _snapshot(rows):
+    if rows:
+        write_text_atomic(_previous(), _serialize(rows))
+
+
+def _private_lock():
+    if CORPUS_DIR.resolve().is_relative_to(PUBLIC.parent.resolve()):
+        raise ValueError("公开样例目录只读，请为私库指定其他路径")
+    CORPUS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return writer_lock(CORPUS_DIR / ".entries.lock")
+
+
+def _nonempty(path):
+    entries = list(iter_entries(path))
+    if not entries:
+        raise ValueError(f"{path} 缺失或没有有效样本，已保留原库")
+    return entries
+
+
+def _keywords(entry):
+    return " ".join([entry.get("subject") or "", *entry.get("tags", [])])
+
+
+def _indexed(entry):
+    fields = (entry["title"], _keywords(entry), entry["prompt"])
+    return tuple(" ".join(sorted(tokenize(value))) for value in fields)
 
 
 def _insert(db, entry):
@@ -123,43 +193,73 @@ def _insert(db, entry):
     except sqlite3.IntegrityError as exc:
         raise ValueError(f"id 已存在：{entry['id']}") from exc
     # 保留既有中文单字、双字和英文词元，保证全文召回与原打分函数一致。
-    columns = [entry["title"], " ".join(entry.get("tags", [])), entry["prompt"]]
     db.execute("INSERT INTO sample_fts(rowid, title, tags, prompt) VALUES (?, ?, ?, ?)",
-               (row.lastrowid, *(" ".join(sorted(tokenize(value))) for value in columns)))
+               (row.lastrowid, *_indexed(entry)))
 
 
-def _sync(db, stamp):
-    if stamp == "missing" and db.execute("SELECT 1 FROM samples LIMIT 1").fetchone():
-        raise ValueError("entries.jsonl 已丢失，已保留数据库。请先用 export-jsonl 导出恢复")
+def _replace_rows(db, rows, stamp):
     db.execute("DELETE FROM samples")
     db.execute("DELETE FROM sample_fts")
-    for entry in iter_entries(ENTRIES):
+    for entry in rows:
         _insert(db, entry)
-    if stamp != _stamp():
-        raise ValueError("同步期间语料文件发生变化，请重试")
     db.execute("INSERT OR REPLACE INTO corpus_meta VALUES ('source', ?)", (stamp,))
 
 
+def _sync(db, stamp, had_data):
+    # 空白文件可以初始化新库，已有数据时则保护上次的有效记录。
+    rows = _nonempty(ENTRIES) if had_data or _previous().exists() else load()
+    _replace_rows(db, rows, stamp)
+    if stamp != _stamp():
+        raise ValueError("同步期间语料文件发生变化，请重试")
+
+
+def _readonly(path):
+    return closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10))
+
+
+def _private_rows():
+    """预览或 FTS5 不可用时，直接读 JSONL 也要保护曾有数据的私库。"""
+    rows = load()
+    if not rows:
+        mirror = ENTRIES.with_name(".entries.sqlite3")
+        if _previous().exists():
+            raise ValueError("私库文件缺失或为空，请先运行 recover")
+        if mirror.exists():
+            with _readonly(mirror) as db:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='samples'").fetchone() and \
+                        db.execute("SELECT 1 FROM samples LIMIT 1").fetchone():
+                    raise ValueError("私库文件缺失或为空，请先运行 recover")
+    return rows
+
+
 @contextmanager
-def database(path=None, *, rebuild=False, write=False, recover=False):
+def database(path=None, *, rebuild=False, write=False, recover=False, restoring=False):
     """默认库跟随 JSONL 变更。独立库从空表开始，只在显式导入时读取 JSONL。"""
     mirror = ENTRIES.with_name(".entries.sqlite3")
     target = Path(path) if path else mirror
     if path and target.resolve() == mirror.resolve():
         raise ValueError("默认同步库不可作为独立 --db 打开")
-    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.resolve().is_relative_to(PUBLIC.parent.resolve()):
+        raise ValueError("公开样例目录只读，请指定其他数据库路径")
+    if recover:
+        if not target.is_file():
+            raise ValueError("没有已提交的语料快照可供恢复")
+        with _readonly(target) as db:
+            db.execute("BEGIN")
+            db.execute("SELECT 1 FROM corpus_meta LIMIT 1")
+            yield db
+        return
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with closing(sqlite3.connect(target, timeout=10)) as db:
         # 只读命中走快路径。首次初始化或发现外部编辑时，在写事务内重新确认。
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         initialized = "corpus_meta" in tables
         if tables and not initialized:
             raise ValueError("该数据库已用于其他用途，请指定独立的语料库文件")
-        if recover and not initialized:
-            raise ValueError("没有已提交的语料快照可供恢复")
-        if initialized and not write and not rebuild:
+        if initialized and not write and not rebuild and not restoring:
             db.execute("BEGIN")
             row = db.execute("SELECT value FROM corpus_meta WHERE key='source'").fetchone()
-            if path or recover or row == (_stamp(),):
+            if path or row == (_stamp(),):
                 yield db
                 return
             db.rollback()
@@ -170,18 +270,31 @@ def database(path=None, *, rebuild=False, write=False, recover=False):
                            seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, payload TEXT NOT NULL)""")
             db.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS sample_fts
                           USING fts5(title, tags, prompt, tokenize="unicode61 tokenchars '-_'")""")
+            if path and db.execute("SELECT 1 FROM corpus_meta WHERE key='source'").fetchone():
+                raise ValueError("不能通过独立 --db 写入其他私库的同步库")
+            if restoring:
+                # 恢复由调用者提供已校验的候选内容，禁止自动同步损坏的文件。
+                yield db
+                return
             if not path:
                 row = db.execute("SELECT value FROM corpus_meta WHERE key='source'").fetchone()
                 stamp = _stamp()
-                if rebuild or row != (stamp,):
-                    _sync(db, stamp)
+                changed = row != (stamp,)
+                old = list(_rows(db)) if changed or write or rebuild else []
+                if rebuild or changed:
+                    _sync(db, stamp, bool(old))
+                if write and changed:
+                    # 首次写入时 JSONL 可能比索引更新，必须保留刚刚读取的那一版。
+                    old = list(_rows(db))
+                before = db.total_changes
             yield db
-            if write and not path:
-                # 在提交前发布兼容副本。替换失败回滚事务，替换后意外退出则下次按新文件重建。
-                if _stamp() != stamp:
-                    raise ValueError("写入期间语料文件发生变化，已取消录入")
-                save(_rows(db))
-                db.execute("INSERT OR REPLACE INTO corpus_meta VALUES ('source', ?)", (_stamp(),))
+            if not path:
+                if write and db.total_changes != before:
+                    _snapshot(old)
+                    digest = _publish(_rows(db), stamp)
+                    db.execute("INSERT OR REPLACE INTO corpus_meta VALUES ('source', ?)", (digest,))
+                elif changed and not write and old and old != list(_rows(db)):
+                    _snapshot(old)
 
 
 def _rows(db, query=None):
@@ -199,64 +312,100 @@ def _rows(db, query=None):
         yield json.loads(payload)
 
 
-def _add(db, entry):
+def _add(db, entry, prefix):
     count = db.execute("SELECT count(*) FROM samples").fetchone()[0]
     if entry["id"] is None:
         number = count + 1
-        while db.execute("SELECT 1 FROM samples WHERE id=?", (f"c{number:03d}",)).fetchone():
+        while db.execute("SELECT 1 FROM samples WHERE id=?", (f"{prefix}{number:03d}",)).fetchone():
             number += 1
-        entry = dict(entry, id=f"c{number:03d}")
+        entry = dict(entry, id=f"{prefix}{number:03d}")
     _insert(db, entry)
     return entry["id"], count + 1
 
 
-def add_entry(entry, path=None):
+def add_entry(entry, path=None, *, prefix="c"):
     if path:
         with database(path, write=True) as db:
-            return _add(db, entry)
-    with writer_lock(CORPUS_DIR / ".entries.lock"):
+            return _add(db, entry, prefix)
+    with _private_lock():
         try:
             with database(write=True) as db:
-                return _add(db, entry)
+                return _add(db, entry, prefix)
         except sqlite3.OperationalError as exc:
             if "no such module: fts5" not in str(exc).lower():
                 raise
             print("当前 SQLite 缺 FTS5，按 JSONL 方式录入", file=sys.stderr)
-            entries = load()
+            stamp = _stamp()
+            entries = _private_rows()
             ids = {row["id"] for row in entries}
             if entry["id"] is None:
                 number = len(entries) + 1
-                while f"c{number:03d}" in ids:
+                while f"{prefix}{number:03d}" in ids:
                     number += 1
-                entry = dict(entry, id=f"c{number:03d}")
+                entry = dict(entry, id=f"{prefix}{number:03d}")
             validate_entry(entry, ids)
-            save([*entries, entry])
+            _snapshot(entries)
+            _publish([*entries, entry], stamp)
             return entry["id"], len(entries) + 1
 
 
-def read_corpus(path=None, query=None):
+def read_corpus(path=None, query=None, *, include_public=False):
+    public = {e["id"]: e for e in iter_entries(PUBLIC)} if include_public and not path else {}
+    if not path and not (ENTRIES.exists() or ENTRIES.with_name(".entries.sqlite3").exists() or _previous().exists()):
+        yield from public.values()
+        return
     try:
         with database(path) as db:
+            # 在全文召回之前按编号排除旧样例，防止新版不匹配时召回同编号的旧内容。
+            for key in list(public):
+                if db.execute("SELECT 1 FROM samples WHERE id=?", (key,)).fetchone():
+                    del public[key]
             yield from _rows(db, query)
     except sqlite3.OperationalError as exc:
         # 只读技能目录或 Python 缺 FTS5 时，仍可按原来的方式检索 JSONL。
         if path or not any(msg in str(exc).lower() for msg in ("readonly", "unable to open", "no such module: fts5")):
             raise
         print(f"SQLite 不可用，使用 JSONL 检索：{exc}", file=sys.stderr)
-        yield from iter_entries(ENTRIES)
+        for row in _private_rows():
+            public.pop(row["id"], None)
+            yield row
+    yield from public.values()
 
 
-def score_entry(entry, q_tokens, query, platform=None, category=None):
-    """标题权重高于正文；平台与品类精确命中加分。"""
+_SCENE = re.compile(r"(?:商品|产品)?(?:纯?白底图?|纯?白色?背景|主图|首图|详情页|单屏|场景图|特写图|sku图)", re.I)
+_STYLE = re.compile(r"无水印|无文字|无文案|不加字|无字|高清|正面|侧面|俯拍|纯白|无阴影")
+
+
+def _query_subject(query):
+    # 只处理「一个商品名称 + 常见画面要求」的简单写法。纯场景词仍可泛搜。
+    remainder, count = _SCENE.subn(" ", query)
+    words = re.findall(r"[\w-]+", _STYLE.sub(" ", remainder))
+    if count and len(words) == 1 and len(words[0]) >= 2 and not words[0].isdigit():
+        return words[0]
+    return None
+
+
+def _matches_subject(entry, subject):
+    term = subject.casefold()
+    if entry.get("subject"):
+        return term == entry["subject"].strip().casefold()
+    # 旧库没有结构化主体。匹配连续商品名，避免仅凭一个相同的汉字命中。
+    return any(term in field.casefold() for field in (entry["title"], *entry.get("tags", []), entry["prompt"]))
+
+
+def score_entry(entry, q_tokens, query, platform=None, category=None, subject=None, scenario=None):
+    """先满足商品和场景约束，再按标题、标签、正文和平台匹配度评分。"""
+    if (category and entry.get("category") != category) or (scenario and entry.get("scenario") != scenario):
+        return 0.0
+    if subject and not _matches_subject(entry, subject):
+        return 0.0
     s = 0.0
     s += 3.0 * len(q_tokens & tokenize(entry.get("title", "")))
-    s += 2.0 * len(q_tokens & tokenize(" ".join(entry.get("tags", []))))
+    s += 2.0 * len(q_tokens & tokenize(_keywords(entry)))
     s += 1.0 * len(q_tokens & tokenize(entry.get("prompt", "")))
     if not s:
         return 0.0
     if platform and entry.get("platform") == platform:
-        s += 4.0
-    if category and entry.get("category") == category:
         s += 4.0
     if query and query in str(entry.get("title", "")):
         s += 6.0
@@ -265,11 +414,12 @@ def score_entry(entry, q_tokens, query, platform=None, category=None):
     return s
 
 
-def search(entries, query, n=3, platform=None, category=None):
+def search(entries, query, n=3, platform=None, category=None, subject=None, scenario=None):
     q_tokens = tokenize(query)
     if not q_tokens:
         return []
-    ranked = ((score_entry(e, q_tokens, query, platform, category), e) for e in entries)
+    subject = subject or _query_subject(query)
+    ranked = ((score_entry(e, q_tokens, query, platform, category, subject, scenario), e) for e in entries)
     return heapq.nlargest(n, (pair for pair in ranked if pair[0] > 0), key=lambda pair: pair[0])
 
 
@@ -291,6 +441,124 @@ def to_fewshot(hits):
             lines.append("（" + " · ".join(meta) + "）")
         lines.append(e.get("prompt", "").strip())
     return "\n".join(lines)
+
+
+def _checked_rows(db):
+    if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
+        raise ValueError("SQLite 完整性检查失败")
+    rows, ids = [], set()
+    for key, payload in db.execute("SELECT id, payload FROM samples ORDER BY rowid"):
+        row = json.loads(payload)
+        validate_entry(row, ids)
+        if key != row["id"]:
+            raise ValueError("语料库编号与记录内容不一致")
+        rows.append(row)
+        ids.add(key)
+    return rows
+
+
+def _plan(existing, incoming):
+    by_id = {e["id"]: e for e in existing}
+    new = []
+    for row in incoming:
+        key = row["id"]
+        if key not in by_id:
+            new.append(row)
+        elif by_id[key] != row:
+            raise ValueError(f"私库已有同编号的不同内容：{key}，请在来源副本调整编号")
+    return new
+
+
+def migrate(args):
+    if args.db or (args.source and args.legacy_db):
+        raise ValueError("migrate 只向私库导入，请选择一个来源")
+    if args.legacy_db:
+        source = PUBLIC.with_name(".entries.sqlite3")
+        with _readonly(source) as db:
+            db.execute("SELECT 1 FROM corpus_meta LIMIT 1")
+            rows = _checked_rows(db)
+        if not rows:
+            raise ValueError("旧版索引没有可迁移样本")
+    else:
+        source = args.source or PUBLIC
+        rows = _nonempty(source)
+    if args.apply:
+        with _private_lock(), database(write=True) as db:
+            new = _plan(_rows(db), rows)
+            for row in new:
+                _insert(db, row)
+    else:
+        new = _plan(_private_rows(), rows)
+    return dict(source=str(source), target=str(ENTRIES), applied=args.apply,
+                added=len(new), skipped=len(rows) - len(new))
+
+
+def recover(args):
+    if args.db:
+        raise ValueError("recover 仅用于默认私库")
+    with _private_lock() if args.apply else nullcontext():
+        if args.previous:
+            rows = _nonempty(_previous())
+            if args.apply and ENTRIES.with_name(".entries.sqlite3").exists():
+                # 不在已知 SQLite 损坏时先替换 JSONL，再报告重建失败。
+                with database(recover=True) as db:
+                    _checked_rows(db)
+        else:
+            with database(recover=True) as db:
+                rows = _checked_rows(db)
+        if not rows:
+            raise ValueError("没有可恢复的样本")
+        stamp = _stamp()
+        report = dict(source="previous" if args.previous else "last-good", target=str(ENTRIES),
+                      count=len(rows), applied=args.apply, current_sha256=stamp,
+                      target_sha256=hashlib.sha256(_serialize(rows).encode()).hexdigest())
+        if not args.apply:
+            return report
+        # 先取得写事务并完成索引，再发布 JSONL。即使内容相同也要修复过期索引。
+        with database(restoring=True) as db:
+            _replace_rows(db, rows, report["target_sha256"])
+            if stamp != _stamp():
+                raise ValueError("恢复期间语料文件发生变化，已取消恢复")
+            if stamp != report["target_sha256"]:
+                if stamp != "missing":
+                    backup = CORPUS_DIR / f"before-recovery-{time.time_ns()}.jsonl"
+                    with ENTRIES.open("rb") as src, backup.open("xb") as dest:
+                        shutil.copyfileobj(src, dest)
+                        dest.flush()
+                        os.fsync(dest.fileno())
+                    if _stamp(backup) != stamp:
+                        raise ValueError("恢复前的备份校验失败")
+                    report["backup"] = str(backup)
+                _publish(rows, stamp)
+        return report
+
+
+def health(path=None):
+    mirror = path or ENTRIES.with_name(".entries.sqlite3")
+    info = dict(ok=True, database=str(mirror))
+    try:
+        if not path:
+            info["public"] = len(list(iter_entries(PUBLIC)))
+            info["private"] = str(ENTRIES)
+            info["previous"] = len(_nonempty(_previous())) if _previous().exists() else 0
+            rows = _private_rows()
+            info["count"] = len(rows)
+        if path or mirror.exists():
+            with database(path, recover=True) as db:
+                data = _checked_rows(db)
+                if not path and rows != data:
+                    raise ValueError("私库文件与 SQLite 内容不一致，请核对后 reindex 或 recover")
+                if db.execute("SELECT count(*) FROM sample_fts").fetchone()[0] != len(data):
+                    raise ValueError("全文索引条数与主表不一致")
+                indexed = db.execute("""SELECT f.title, f.tags, f.prompt FROM samples AS s
+                                        LEFT JOIN sample_fts AS f ON s.rowid=f.rowid ORDER BY s.rowid""")
+                if any(_indexed(entry) != terms for entry, terms in zip(data, indexed, strict=True)):
+                    raise ValueError("全文索引内容与主表不一致，请核对后重建索引")
+                info["count"] = len(data)
+        info["indexed"] = mirror.exists()
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        info.update(ok=False, error=str(exc))
+    return info
 
 
 def selftest():
@@ -337,37 +605,44 @@ def main():
     ap = argparse.ArgumentParser(description="正样本语料库")
     sub = ap.add_subparsers(dest="cmd")
 
-    a = sub.add_parser("add", help="录入一条样本")
+    a = sub.add_parser("add", help="向私库录入一条样本，公开样例只读")
     a.add_argument("--title", required=True)
     a.add_argument("--prompt-file", required=True)
     a.add_argument("--platform")
     a.add_argument("--category")
     a.add_argument("--scenario")
+    a.add_argument("--subject")
     a.add_argument("--score", type=float)
     a.add_argument("--tags", default="")
     a.add_argument("--image")
     a.add_argument("--id")
 
     s = sub.add_parser("search", help="按相似度检索")
-    s.add_argument("--query", required=True)
-    s.add_argument("-n", type=int, default=3)
-    s.add_argument("--platform")
-    s.add_argument("--category")
     s.add_argument("--json", action="store_true")
-
     f = sub.add_parser("fewshot", help="编译成 few-shot 范例段")
-    f.add_argument("--query", required=True)
-    f.add_argument("-n", type=int, default=2)
-    f.add_argument("--platform")
-    f.add_argument("--category")
+    for parser, limit in ((s, 3), (f, 2)):
+        parser.add_argument("--query", required=True)
+        parser.add_argument("-n", type=int, default=limit)
+        parser.add_argument("--platform", help="同平台加分")
+        parser.add_argument("--subject", help="指定商品名，未标注的旧样本按连续名称核对")
+        parser.add_argument("--category", help="只选该品类")
+        parser.add_argument("--scenario", help="只选该场景")
 
-    sub.add_parser("list", help="列出全部条目")
-    sub.add_parser("reindex", help="从当前 JSONL 重建默认数据库和全文索引")
+    sub.add_parser("list", help="列出私库和公开样例")
+    sub.add_parser("reindex", help="从私库 JSONL 重建 SQLite 全文索引")
+    sub.add_parser("health", help="只读核对语料文件、索引和可用快照")
+    mig = sub.add_parser("migrate", help="预览导入旧版语料，默认来源为技能目录的 entries.jsonl")
+    mig.add_argument("source", nargs="?", type=Path)
+    mig.add_argument("--legacy-db", action="store_true", help="只读打开旧版技能目录的 .entries.sqlite3")
+    mig.add_argument("--apply", action="store_true", help="将预览的新增记录写入私库")
+    rec = sub.add_parser("recover", help="预览从已提交的 SQLite 快照恢复私库")
+    rec.add_argument("--previous", action="store_true", help="改用独立保存的上一版 JSONL")
+    rec.add_argument("--apply", action="store_true", help="备份当前文件并恢复")
     imp = sub.add_parser("import-jsonl", help="向独立数据库事务导入，重复 ID 整批回滚")
-    imp.add_argument("source", nargs="?", type=Path, default=ENTRIES)
-    exp = sub.add_parser("export-jsonl", help="按录入顺序输出 JSONL 到 stdout")
+    imp.add_argument("source", nargs="?", type=Path, default=PUBLIC, help="默认导入技能目录的公开 JSONL")
+    exp = sub.add_parser("export-jsonl", help="按录入顺序输出私库或指定库的 JSONL 到 stdout")
     exp.add_argument("--last-good", action="store_true", help="跳过损坏的 JSONL，导出上次提交的数据库快照")
-    ap.add_argument("--db", type=Path, help="独立 SQLite 文件，默认同步 entries.jsonl")
+    ap.add_argument("--db", type=Path, help="独立 SQLite 文件，使用时不合并公开样例")
     for parser in sub.choices.values():
         parser.add_argument("--db", type=Path, default=argparse.SUPPRESS, help="独立 SQLite 文件")
 
@@ -385,6 +660,13 @@ def main():
 
 
 def execute(args, ap):
+    if args.cmd in ("migrate", "recover", "health"):
+        if args.cmd == "health":
+            result = health(args.db)
+        else:
+            result = migrate(args) if args.cmd == "migrate" else recover(args)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result.get("ok", True) else 1
     if args.cmd == "reindex":
         if args.db:
             raise ValueError("reindex 只用于默认同步库")
@@ -395,16 +677,18 @@ def execute(args, ap):
     if args.cmd == "import-jsonl":
         if not args.db or not args.source.is_file():
             raise ValueError("请指定独立 --db 和有效的 JSONL 来源")
-        count = 0
+        rows = _nonempty(args.source)
         with database(args.db, write=True) as db:
-            for entry in iter_entries(args.source):
+            for entry in rows:
                 _insert(db, entry)
-                count += 1
-        print(f"已导入 {count} 条")
+        print(f"已导入 {len(rows)} 条")
         return 0
     if args.cmd == "export-jsonl":
-        with database(args.db, recover=args.last_good or (not args.db and not ENTRIES.exists())) as db:
-            for entry in _rows(db):
+        missing = not args.db and not ENTRIES.exists()
+        if missing and not args.last_good and not ENTRIES.with_name(".entries.sqlite3").exists():
+            return 0
+        with database(args.db, recover=args.last_good or missing) as db:
+            for entry in (_checked_rows(db) if args.last_good else _rows(db)):
                 print(json.dumps(entry, ensure_ascii=False))
         return 0
     if args.cmd == "add":
@@ -416,23 +700,26 @@ def execute(args, ap):
         if not prompt:
             print("提示词为空", file=sys.stderr)
             return 2
+        if not args.db and args.id and any(row["id"] == args.id for row in iter_entries(PUBLIC)):
+            raise ValueError(f"编号与公开样例冲突：{args.id}")
         eid, count = add_entry({
             "id": args.id,
             "title": args.title,
             "platform": args.platform,
             "category": args.category,
             "scenario": args.scenario,
+            "subject": args.subject,
             "score": args.score,
             "tags": [t.strip() for t in args.tags.split(",") if t.strip()],
             "image": args.image,
             "prompt": prompt,
             "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        }, args.db)
+        }, args.db, prefix="c" if args.db else "p")
         print(f"已录入 {eid}，共 {count} 条")
         return 0
 
     if args.cmd == "list":
-        entries = list(read_corpus(args.db))
+        entries = list(read_corpus(args.db, include_public=True))
         if not entries:
             print("语料库为空")
             return 0
@@ -443,7 +730,10 @@ def execute(args, ap):
     if args.cmd in ("search", "fewshot"):
         if args.n < 1 or not args.query.strip():
             raise ValueError("查询不能为空且 -n 必须是正整数")
-        hits = search(read_corpus(args.db, args.query), args.query.strip(), args.n, args.platform, args.category)
+        if any(value is not None and not value.strip() for value in (args.category, args.subject, args.scenario)):
+            raise ValueError("品类、主体和场景不能只含空白")
+        hits = search(read_corpus(args.db, args.query, include_public=True), args.query.strip(), args.n,
+                      args.platform, args.category, args.subject, args.scenario)
         if not hits:
             print("没有匹配样本；先 add 几条已验证的提示词", file=sys.stderr)
             return 1

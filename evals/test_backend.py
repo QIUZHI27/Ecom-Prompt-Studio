@@ -142,6 +142,10 @@ class Corpus(Sandbox):
     def test_parallel_add_and_duplicate_id(self):
         scripts = self.root / "tools"
         scripts.mkdir()
+        home = self.root / "user-data"
+        env = patch.dict(os.environ, ECOM_PROMPT_HOME=str(home))
+        env.start()
+        self.addCleanup(env.stop)
         for name in ("corpus.py", "storage.py"):
             shutil.copy(TOOLS / name, scripts)
         prompt = self.root / "prompt.txt"
@@ -153,12 +157,13 @@ class Corpus(Sandbox):
         with ThreadPoolExecutor(max_workers=5) as pool:
             results = list(pool.map(add, range(8)))
         self.assertEqual([p.stderr for p in results if p.returncode], [])
-        target = self.root / "skills/ecom-prompt-sop/references/_corpus/entries.jsonl"
+        target = home / "corpus/entries.jsonl"
+        self.assertFalse((self.root / "skills").exists())
         records = [json.loads(line) for line in target.read_text(encoding="utf8").splitlines()]
         self.assertEqual({r["title"] for r in records}, {f"杯{i}" for i in range(8)})
         self.assertEqual(len({r["id"] for r in records}), 8)
         before = target.read_bytes()
-        self.assertEqual(add(9, "--id", "c001").returncode, 2)
+        self.assertEqual(add(9, "--id", "p001").returncode, 2)
         self.assertEqual(add(9, "--score", "nan").returncode, 2)
         self.assertEqual(target.read_bytes(), before)
         target.write_bytes(before + b"{")
@@ -292,7 +297,7 @@ class Review(Sandbox):
             body = {"choices": [{"message": {"content": content}}]}
             with self.subTest(content=content), patch.dict(os.environ, DEEPSEEK_API_KEY="test"), \
                     patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(body).encode())):
-                lines, err = check_image.vision_ocr(path)
+                lines, err = check_image.vision_ocr(path, allow_ocr=True)
                 self.assertEqual(bool(err), content not in ("NONE", "促销"))
                 self.assertEqual(lines, ["促销"] if content == "促销" else [])
 

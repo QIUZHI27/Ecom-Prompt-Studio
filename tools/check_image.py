@@ -13,8 +13,8 @@
   python tools/check_image.py --selftest
 
 退出码：0 无 fail；1 有 fail（--strict 时 warn 和 skipped 也算失败）；2 缺 Pillow，只能做结构检查。
-仅依赖 Pillow（标准库以外无第三方包）。图内文字走 DeepSeek 视觉模型（deepseek-flash），
-需要 DEEPSEEK_API_KEY 环境变量；缺 key 或网络不通时该项标 skipped，不算通过。
+仅依赖 Pillow。默认离线，明确指定 --allow-ocr 且配置 DEEPSEEK_API_KEY 后，
+才会把图片发给配置的视觉服务。缺 key 或网络异常时标 skipped。
 可用 DEEPSEEK_VISION_MODEL 更换模型、DEEPSEEK_ENDPOINT 指向兼容网关。
 """
 import argparse
@@ -29,6 +29,13 @@ import urllib.error
 import urllib.request
 import warnings
 from pathlib import Path
+
+if __package__:
+    from . import rules_engine
+else:
+    if sys.flags.isolated:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import rules_engine
 
 try:
     from PIL import Image, ImageChops
@@ -112,16 +119,19 @@ def load_platforms(path=None):
 
 PLATFORMS, PLATFORM_SOURCE = load_platforms()
 
-ALIASES = {
-    "amazon-us": "amazon", "amazon.com": "amazon", "亚马逊": "amazon",
-    "tiktok": "tiktok-shop", "tk": "tiktok-shop",
-    "pdd": "temu", "拼多多": "temu",
-    "tb": "taobao", "淘宝": "taobao", "天猫": "tmall",
-    "京东": "jd",
-    "lazada": "shopee", "虾皮": "shopee",
-    "抖音": "douyin", "小红书": "xiaohongshu",
-    "独立站": "shopify",
-}
+ALIASES = rules_engine.ALIASES
+
+
+def image_policy(platform, scenario):
+    key = rules_engine.platform_key(platform)
+    if PLATFORM_SOURCE == "builtin":
+        if scenario:
+            raise ValueError("场景检查要求提供完整平台规则文件")
+        rules = {"platform": {"platforms": PLATFORMS}}
+    else:
+        rules = rules_engine.load_rules()
+    spec = rules_engine.resolve_policy(rules, key, scenario)
+    return {**MECH_DEFAULTS, **spec}
 
 STAT_RATIO_BG_TOL = 24      # 与背景色的欧氏距离阈值，超过视为前景
 BBOX_TRIM = 0.005           # bbox 抗噪：前后各裁掉 0.5% 的极值坐标
@@ -209,27 +219,26 @@ def resolve_vision_key():
     return key or None
 
 
-def vision_ocr(path):
-    """用 DeepSeek 视觉模型读出图内文字。
+def vision_ocr(path, *, allow_ocr=False):
+    """保留两项返回形式，外发图片必须由本次调用明确授权。"""
+    lines, reason, _ = _read_text(path, allow_ocr)
+    return lines, reason
 
-    返回 (lines, error)：
-      lines 非空、error 为 None → 识别成功
-      lines 为空列表、error 为 None → 成功且确认无文字
-      error 非 None → 没做成（缺 key、网络失败、额度问题等），调用方据此标 skipped
 
-    只用标准库，不引入 requests/openai；本仓库其余脚本也都是零第三方依赖。
-    """
+def _read_text(path, allow_ocr):
+    if not allow_ocr:
+        return [], "本次未授权在线 OCR", "offline"
     key = resolve_vision_key()
     if not key:
-        return [], "未配置 DEEPSEEK_API_KEY"
+        return [], "未配置 DEEPSEEK_API_KEY", "unavailable"
 
     try:
         with open(path, "rb") as f:
             raw = f.read(VISION_MAX_BYTES + 1)
         if len(raw) > VISION_MAX_BYTES:
-            return [], f"图片超过上限 {VISION_MAX_BYTES // 1048576}MB"
+            return [], f"图片超过上限 {VISION_MAX_BYTES // 1048576}MB", "unavailable"
     except OSError as exc:
-        return [], f"读图失败：{exc}"
+        return [], f"读图失败：{exc}", "unavailable"
 
     # 按实际字节判格式，不信扩展名——DeepSeek 也是按内容识别。
     # 格式检查排在 key 检查之后是有意的：没 key 时先告诉用户配 key，
@@ -244,7 +253,7 @@ def vision_ocr(path):
     elif head[:4] == b"RIFF" and raw[8:12] == b"WEBP":
         mime = "image/webp"
     else:
-        return [], "格式不在 DeepSeek 支持范围（JPEG/PNG/GIF/WebP）"
+        return [], "格式不在 DeepSeek 支持范围（JPEG/PNG/GIF/WebP）", "unavailable"
 
     payload = {
         "model": DEEPSEEK_VISION_MODEL,
@@ -271,36 +280,36 @@ def vision_ocr(path):
             limit = 1024 * 1024
             data = resp.read(limit + 1)
             if len(data) > limit:
-                return [], "OCR 响应超过 1 MiB"
+                return [], "OCR 响应超过 1 MiB", "unknown"
             body = json.loads(data.decode("utf-8"))
     except urllib.error.HTTPError as exc:
         exc.close()
         if exc.code == 401:
-            return [], "DEEPSEEK_API_KEY 无效或已失效"
+            return [], "DEEPSEEK_API_KEY 无效或已失效", "unavailable"
         if exc.code == 402:
-            return [], "DeepSeek 账户余额不足"
+            return [], "DeepSeek 账户余额不足", "unavailable"
         if exc.code == 429:
-            return [], "DeepSeek 触发限流，稍后重试"
-        return [], f"OCR 服务返回 HTTP {exc.code}"
+            return [], "DeepSeek 触发限流，稍后重试", "transient"
+        return [], f"OCR 服务返回 HTTP {exc.code}", "unavailable"
     except (OSError, HTTPException):
-        return [], "OCR 服务连接失败"
+        return [], "OCR 请求结果未知，请核对后再试", "unknown"
     except (ValueError, RecursionError):
-        return [], "OCR 地址或响应格式异常"
+        return [], "OCR 地址或响应格式异常", "unknown"
 
     try:
         choice = body["choices"][0]
         content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError):
-        return [], "响应结构异常，未取到 content"
+        return [], "响应结构异常，未取到 content", "unknown"
     if choice.get("finish_reason") not in (None, "stop") or not isinstance(content, str) or not content.strip():
-        return [], "OCR 未返回完整文字结果"
+        return [], "OCR 未返回完整文字结果", "unknown"
     text = content.strip()
     if text.upper() == "NONE":
-        return [], None
+        return [], None, None
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if all(ln.startswith(("如果", "图中", "这张", "以上")) for ln in lines):
-        return [], "OCR 只返回了解释，请人工核对"
-    return lines, None
+        return [], "OCR 只返回了解释，请人工核对", "unknown"
+    return lines, None, None
 
 
 def foreground_bounds(small, bg):
@@ -333,7 +342,7 @@ def foreground_bounds(small, bg):
     return (select(cols, lo), select(rows, lo), select(cols, hi), select(rows, hi)), count
 
 
-def analyze(path, spec, white_tol=None):
+def analyze(path, spec, white_tol=None, *, allow_ocr=False):
     """返回 checks 列表与 metrics。Pillow 缺失时只给结构项。"""
     w, h, fmt = probe_size(path) or (0, 0, "UNKNOWN")
     size_bytes = os.path.getsize(path)
@@ -384,9 +393,9 @@ def analyze(path, spec, white_tol=None):
     with Image.open(path) as im:
         has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
         metrics["alpha"] = has_alpha
-        if has_alpha:
+        if has_alpha and spec.get("scenario") in (None, "首图", "白底图"):
             add("alpha", "warn", "图片带透明通道", "主图应铺满且不透明，先合成到白底")
-        else:
+        elif not has_alpha:
             add("alpha", "pass", "无透明通道")
 
         small = im.convert("RGB")
@@ -430,7 +439,7 @@ def analyze(path, spec, white_tol=None):
             else:
                 add("background", "fail", f"背景不是纯白：边缘纯白仅 {white_ratio*100:.1f}%，估计 RGB{tuple(bg)}",
                     "Amazon / 天猫 / 京东 / Temu 主图需 RGB(255,255,255)，用 --fix 或重出")
-        else:
+        elif spec.get("scenario") in (None, "首图"):
             if white_ratio >= spec["border_white_min"]:
                 add("background", "pass", f"背景为浅色/白（边缘纯白 {white_ratio*100:.1f}%）")
             else:
@@ -440,27 +449,27 @@ def analyze(path, spec, white_tol=None):
         # 占比：以主体最长边占画布比例为主判定，对应平台「产品 fill 85%」的口径；
         # 面积比同时报出，便于判断是空边过多还是主体偏窄。
         occ = long_ratio
-        if occ >= spec["occupancy_min"]:
-            add("occupancy", "pass", f"主体最长边占画布 {occ*100:.1f}%，面积比 {bbox_ratio*100:.1f}%")
-        elif occ >= spec["occupancy_min"] - 0.05:
-            add("occupancy", "warn", f"主体最长边占画布 {occ*100:.1f}%，略低于 {spec['occupancy_min']*100:.0f}%",
-                "留白偏多，建议收紧构图后重出")
-        else:
-            add("occupancy", "fail", f"主体最长边仅占画布 {occ*100:.1f}%，低于 {spec['occupancy_min']*100:.0f}%",
-                "产品太小会被判不合格；用 --fix-occupancy 扩主体或重出")
+        minimum = spec.get("occupancy_min")
+        if minimum is not None:
+            if occ >= minimum:
+                add("occupancy", "pass", f"主体最长边占画布 {occ:.1%}，面积比 {bbox_ratio:.1%}")
+            elif occ >= minimum - 0.05:
+                add("occupancy", "warn", f"主体最长边占画布 {occ:.1%}，略低于 {minimum:.0%}",
+                    "留白偏多，建议收紧构图后重出")
+            else:
+                add("occupancy", "fail", f"主体最长边仅占画布 {occ:.1%}，低于 {minimum:.0%}",
+                    "产品太小会被判不合格；用 --fix-occupancy 扩主体或重出")
 
-        # 图内文字：走 DeepSeek 视觉模型。缺 key / 网络不通 → skipped，绝不当作通过
-        visible, ocr_err = vision_ocr(path)
+        visible, ocr_err, error_kind = _read_text(path, allow_ocr)
         if ocr_err:
-            ocr = {"status": "skipped", "reason": ocr_err}
-            add("text", "skipped", f"OCR 不可用：{ocr_err}",
-                "配置 DEEPSEEK_API_KEY 后重跑，或人工核对图内文字；skipped 不等于通过")
+            ocr = {"status": "skipped", "reason": ocr_err, "error_kind": error_kind}
+            add("text", "skipped", f"OCR 未完成：{ocr_err}", "请人工核对图内文字，未检查项不计为通过")
         else:
             ocr = {"status": "done", "lines": len(visible), "sample": visible[:3],
                    "model": DEEPSEEK_VISION_MODEL}
             if visible and not spec["text_allowed"]:
-                add("text", "fail", f"检出 {len(visible)} 行文字，该平台首图不允许文字：{visible[0][:30]}",
-                    "去掉图内文字后重出，文字挪到辅图或详情页")
+                add("text", "fail", f"检出 {len(visible)} 行文字，当前场景不允许文字：{visible[0][:30]}",
+                    "核对原有商品标识与额外添加的文案")
             elif visible:
                 add("text", "warn", f"检出 {len(visible)} 行文字", "该平台允许文字，但须真实可证，禁绝对化用语")
             else:
@@ -491,7 +500,7 @@ def fix(path, spec, out_dir, fix_occupancy=False):
             mask = mask.point(lambda v: 255 if v <= spec["white_tol"] else 0)
             img.paste((255, 255, 255), mask=mask)
 
-        if fix_occupancy:
+        if fix_occupancy and spec.get("occupancy_min"):
             small = img.copy()
             small.thumbnail((SAMPLE_SIDE, SAMPLE_SIDE))
             bounds, _ = foreground_bounds(small, corner_background(small))
@@ -588,7 +597,7 @@ def _offline_selftest():
         #    这几条挡住的是「OCR 悄悄失效却看不出来」，不是 DeepSeek 本身的表现。
         saved_key = os.environ.pop("DEEPSEEK_API_KEY", None)
         try:
-            lines, err = vision_ocr(str(p1))
+            lines, err = vision_ocr(str(p1), allow_ocr=True)
             if lines or not err:
                 fails.append("缺 DEEPSEEK_API_KEY 时 vision_ocr 应返回 error")
             elif "DEEPSEEK_API_KEY" not in err:
@@ -599,7 +608,7 @@ def _offline_selftest():
             os.environ["DEEPSEEK_API_KEY"] = "selftest-not-a-real-key"
             fake = tmp / "fake.bmp"
             fake.write_bytes(b"BM" + b"\x00" * 64)
-            lines, err = vision_ocr(str(fake))
+            lines, err = vision_ocr(str(fake), allow_ocr=True)
             if not err or "格式" not in err:
                 fails.append(f"不支持的图片格式应被拒绝，实际：{err!r}")
 
@@ -623,12 +632,12 @@ def _offline_selftest():
 
             try:
                 urllib.request.urlopen = fake_reply("NONE")
-                lines, err = vision_ocr(str(p1))
+                lines, err = vision_ocr(str(p1), allow_ocr=True)
                 if err or lines:
                     fails.append(f"模型答 NONE 时应判定无文字，实际 lines={lines} err={err!r}")
 
                 urllib.request.urlopen = fake_reply("夏日限定\n满199减30\n")
-                lines, err = vision_ocr(str(p1))
+                lines, err = vision_ocr(str(p1), allow_ocr=True)
                 if err or len(lines) != 2 or lines[0] != "夏日限定":
                     fails.append(f"模型返回两行文字时应原样取回，实际 lines={lines} err={err!r}")
             finally:
@@ -725,7 +734,9 @@ def review_gate(images, card_path, platform=None, *, require_hash=False):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="出图后平台机检")
+    ap = argparse.ArgumentParser(description="出图后平台机检", allow_abbrev=False)
+    ap.add_argument("--scenario", help="按指定场景检查，省略时保留平台默认阈值")
+    ap.add_argument("--allow-ocr", action="store_true", help="仅本次允许把指定图片发给在线 OCR 服务")
     ap.add_argument("images", nargs="*", help="待检图片路径，可多个")
     ap.add_argument("--platform", default="generic", help="平台名，见 PLATFORMS；默认 generic")
     ap.add_argument("--json", action="store_true", help="输出 JSON")
@@ -760,19 +771,20 @@ def main():
         ap.print_help()
         return 0
 
-    platform = ALIASES.get(args.platform, args.platform)
-    if platform not in PLATFORMS:
-        print(f"未知平台 {args.platform}，可选：{', '.join(sorted(PLATFORMS))}", file=sys.stderr)
+    try:
+        spec = image_policy(args.platform, args.scenario)
+    except (OSError, ValueError, KeyError) as exc:
+        print(str(exc), file=sys.stderr)
         return 1
-    spec = PLATFORMS[platform]
+    platform = spec["platform"]
 
     results, has_fail, degraded = [], False, not HAS_PIL
     for path in args.images:
-        entry = {"file": path, "platform": platform}
+        entry = {"file": path, "platform": platform, "policy": rules_engine.policy_summary(spec)}
         try:
             if not Path(path).is_file():
                 raise FileNotFoundError("文件不存在或不是普通文件")
-            checks, metrics = analyze(path, spec)
+            checks, metrics = analyze(path, spec, allow_ocr=args.allow_ocr)
             entry.update(checks=checks, metrics=metrics)
             if args.fix and HAS_PIL and metrics.get("width"):
                 entry["fixed"] = str(fix(path, spec, args.fix, args.fix_occupancy))
