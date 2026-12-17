@@ -134,7 +134,8 @@ def verify(output: Path, *, skill_only=False) -> list:
     """解压到临时目录，实跑工具链。这是「装完能跑」的唯一硬证据。"""
     problems = []
     with tempfile.TemporaryDirectory() as td:
-        dest = Path(td)
+        # Windows 临时目录可能使用 RUNNER~1 等短名。给归档工具传入规范路径。
+        dest = Path(td).resolve(strict=True)
         with zipfile.ZipFile(output) as archive:
             expected = [member(rel, skill_only) for rel in collect(ROOT, skill_only=skill_only)]
             if sorted(archive.namelist()) != sorted(expected):
