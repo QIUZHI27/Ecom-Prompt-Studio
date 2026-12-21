@@ -102,6 +102,56 @@ class Commands(Sandbox):
         self.assertNotIn("Traceback", p.stderr)
 
 
+class BrandLock(Sandbox):
+    added = {"light_quality", "fill_light", "white_balance", "contrast", "saturation", "material_rendering"}
+    shared = added | {"light_direction", "light_temp", "shadow_type", "color_grading"}
+
+    def setUp(self):
+        super().setUp()
+        schema = ROOT / "skills/ecom-prompt-sop/references/_brand-lock.schema.json"
+        self.lock = json.loads(schema.read_text("utf8"))["examples"][0]
+        self.main = self.write("主图.json", self.lock)
+
+    def test_template_and_incomplete_legacy_lock(self):
+        template = run("brand_lock.py", "--template")
+        self.assertEqual(template.returncode, 0, template.stderr)
+        self.assertTrue(self.added.issubset(json.loads(template.stdout)))
+        legacy = {k: v for k, v in self.lock.items() if k not in self.added}
+        p = run("brand_lock.py", self.write("旧版.json", legacy))
+        self.assertEqual(p.returncode, 1)
+        self.assertEqual(p.stdout, "")
+        for key in self.added:
+            self.assertIn(key, p.stderr)
+
+    def test_detail_can_change_scene_but_preserves_shared_prefix(self):
+        detail = dict(self.lock, bg_material="浅木桌面", bg_color="#E5DCC9", camera_height="略俯 20 度",
+                      lens="100mm 微距", typography="细体小标题", negative=["不添加餐具"])
+        a = run("brand_lock.py", self.main, "--json")
+        b = run("brand_lock.py", self.write("特写.json", detail), "--reference", self.main, "--json")
+        for p in (a, b):
+            self.assertEqual(p.returncode, 0, p.stderr)
+        first, second = json.loads(a.stdout), json.loads(b.stdout)
+        self.assertEqual(first["shared_prefix"], second["shared_prefix"])
+        for key in self.shared:
+            self.assertIn(detail[key].rstrip("；;，,。"), second["shared_prefix"])
+        for value in (detail["bg_material"], detail["lens"], *detail["negative"]):
+            self.assertIn(value, second["prefix"])
+            self.assertNotIn(value, second["shared_prefix"])
+
+    def test_reject_drift_and_bad_reference(self):
+        changed = self.write("偏色.json", dict(self.lock, saturation="大幅提高饱和度"))
+        self.assertEqual(run("brand_lock.py", changed).returncode, 0)
+        broken = self.write("无效基准.json", dict(self.lock, negative=[]))
+        for candidate, reference, code in ((changed, self.main, 1), (self.main, broken, 1),
+                                           (self.main, self.root / "missing.json", 2)):
+            with self.subTest(candidate=candidate, reference=reference):
+                p = run("brand_lock.py", candidate, "--reference", reference, "--json")
+                self.assertEqual(p.returncode, code, p.stderr)
+                self.assertEqual(p.stdout, "")
+                self.assertTrue(p.stderr)
+                self.assertNotIn("Traceback", p.stderr)
+
+
 class Corpus(Sandbox):
     def setUp(self):
         super().setUp()

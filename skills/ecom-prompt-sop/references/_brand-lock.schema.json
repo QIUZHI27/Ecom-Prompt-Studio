@@ -1,86 +1,80 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
-  "$id": "ecom-prompt-studio/brand-lock@1",
-  "title": "品牌锁（套图一致性）",
-  "description": "锁住跨图不漂移的十个视觉变量。字段取值必须是具体值，不能是形容词——「干净高级」在十次生成里能得到十种解读，这就失去了锁的意义。",
+  "$id": "ecom-prompt-studio/brand-lock@2",
+  "title": "品牌锁",
+  "description": "同一款商品的各场景共用 x-shared 列出的用光、颜色和材质设定。其余必填项按场景填写。",
   "type": "object",
-  "required": ["light_direction", "light_temp", "shadow_type", "bg_color", "bg_material",
-               "camera_height", "lens", "color_grading", "typography", "negative"],
   "additionalProperties": false,
+  "required": [
+    "light_direction", "light_quality", "light_temp", "fill_light", "shadow_type",
+    "white_balance", "contrast", "saturation", "color_grading", "material_rendering",
+    "bg_color", "bg_material", "camera_height", "lens", "typography", "negative"
+  ],
+  "x-shared": [
+    "light_direction", "light_quality", "light_temp", "fill_light", "shadow_type",
+    "white_balance", "contrast", "saturation", "color_grading", "material_rendering"
+  ],
   "properties": {
     "light_direction": {
-      "type": "string",
-      "description": "主光方位角与高度。例：左上 45 度、略高于视线",
-      "minLength": 2
+      "title": "主光方位与高度", "type": "string", "minLength": 2, "pattern": "\\S.*\\S",
+      "description": "以定稿主图的商品正面和布景为参照，写清光源方位及高度。"
+    },
+    "light_quality": {
+      "title": "光线软硬", "type": "string", "minLength": 2, "pattern": "\\S.*\\S",
+      "description": "描述光源面积和软硬程度。"
     },
     "light_temp": {
-      "type": "string",
-      "description": "色温。例：5500K 冷白 / 4800K 暖白。写数值，不写「暖」「冷」",
-      "pattern": "^\\s*\\d{4,5}\\s*K"
+      "title": "光源色温", "type": "string",
+      "pattern": "^[1-9][0-9]{3,4}[ \\t]*K(?:[ \\t]+\\S[^\\r\\n]*|[一-龥]+)?$",
+      "description": "拍摄设定，写 5500K 或 5500K 中性白。"
+    },
+    "fill_light": {
+      "title": "补光", "type": "string", "minLength": 2, "pattern": "\\S.*\\S",
+      "description": "写方位和相对强弱。无需补光时明确写无补光。"
     },
     "shadow_type": {
-      "type": "string",
-      "description": "投影性质。例：自然接触影 / 无投射影 / 单侧硬光长影",
-      "minLength": 2
+      "title": "阴影", "type": "string", "minLength": 2, "pattern": "\\S.*\\S",
+      "description": "投影方向和边缘软硬，接触面入镜时才表现接触影。"
     },
-    "bg_color": {
-      "type": "string",
-      "description": "背景色值，必须写十六进制。例：#FFFFFF / #EDE8E1",
-      "pattern": "^#(?:[0-9A-Fa-f]{6})$"
+    "white_balance": {"title": "白平衡", "type": "string", "minLength": 2, "pattern": "\\S.*\\S"},
+    "contrast": {"title": "明暗反差", "type": "string", "minLength": 2, "pattern": "\\S.*\\S"},
+    "saturation": {"title": "饱和度", "type": "string", "minLength": 2, "pattern": "\\S.*\\S"},
+    "color_grading": {"title": "调色", "type": "string", "minLength": 2, "pattern": "\\S.*\\S"},
+    "material_rendering": {
+      "title": "材质表现", "type": "string", "minLength": 2, "pattern": "\\S.*\\S",
+      "description": "自家商品实拍或资料支持的纹理、反光和透光特点。多材质按部位写明。"
     },
-    "bg_material": {
-      "type": "string",
-      "description": "背景材质。例：无缝纸 / 哑光布 / 木纹 / 拉丝铝",
-      "minLength": 2
-    },
-    "camera_height": {
-      "type": "string",
-      "description": "机位高度。例：平视 / 略俯 15 度 / 正上方 90 度",
-      "minLength": 2
-    },
-    "lens": {
-      "type": "string",
-      "description": "镜头焦距观感。例：50mm 标准 / 85mm 压缩 / 100mm 微距",
-      "minLength": 2
-    },
-    "color_grading": {
-      "type": "string",
-      "description": "调色倾向。例：中性无滤镜 / 低饱和暖调 / 冷调高对比",
-      "minLength": 2
-    },
-    "typography": {
-      "type": "string",
-      "description": "字体与排版规则。例：无衬线粗体，标题字高占画面 7%",
-      "minLength": 2
-    },
+    "bg_color": {"title": "背景色", "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+    "bg_material": {"title": "背景材质", "type": "string", "minLength": 2, "pattern": "\\S.*\\S"},
+    "camera_height": {"title": "机位", "type": "string", "minLength": 2, "pattern": "\\S.*\\S"},
+    "lens": {"title": "镜头", "type": "string", "minLength": 2, "pattern": "\\S.*\\S"},
+    "typography": {"title": "排版", "type": "string", "minLength": 2, "pattern": "\\S.*\\S"},
     "negative": {
-      "type": "array",
-      "description": "输出边界：禁止出现的项。每条一个短句",
-      "minItems": 1,
-      "items": {"type": "string", "minLength": 2}
+      "title": "输出边界", "type": "array", "minItems": 1,
+      "items": {"type": "string", "minLength": 2, "pattern": "\\S.*\\S"}
     },
-    "name": {
-      "type": "string",
-      "description": "这套锁的名字，便于多套并存时区分。例：主图白底套 / 详情页暖调套"
-    },
-    "notes": {
-      "type": "string",
-      "description": "为什么这样锁的说明，供换产品时判断哪些不能动"
-    }
+    "name": {"title": "方案名", "type": "string"},
+    "notes": {"title": "内部备注", "type": "string"}
   },
   "examples": [
     {
-      "name": "主图白底套",
-      "light_direction": "左上 45 度、略高于视线",
-      "light_temp": "5500K 冷白",
-      "shadow_type": "自然接触影",
+      "name": "拉丝金属杯白底主图",
+      "light_direction": "以杯身正面为准，从左前上方俯照 45 度",
+      "light_quality": "大面积柔光",
+      "light_temp": "5500K",
+      "fill_light": "右侧弱补光",
+      "shadow_type": "投向布景右后方，边缘柔和，接触面入镜时保留接触影",
+      "white_balance": "中性白",
+      "contrast": "中等反差，保留暗部纹理",
+      "saturation": "按实拍还原，不额外增艳",
+      "color_grading": "中性调色",
+      "material_rendering": "杯身拉丝纹理清晰，条状高光有渐变",
       "bg_color": "#FFFFFF",
-      "bg_material": "无缝纸",
+      "bg_material": "白色无缝纸",
       "camera_height": "平视",
       "lens": "50mm 标准",
-      "color_grading": "中性无滤镜",
-      "typography": "无衬线粗体，标题字高占画面 7%",
-      "negative": ["不出现文字", "不出现水印", "不出现边框", "不出现多余道具"]
+      "typography": "无新增文字",
+      "negative": ["无水印", "无边框", "无多余道具"]
     }
   ]
 }

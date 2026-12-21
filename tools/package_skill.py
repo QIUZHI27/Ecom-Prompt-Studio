@@ -177,6 +177,7 @@ def verify(output: Path, *, skill_only=False) -> list:
             ("batch.py", ["run", str(base / "tools" / "batch.example.jsonl"),
                           "--db", str(dest / "queue.sqlite3")]),
             ("fidelity_score.py", ["--selftest"]),
+            ("brand_lock.py", ["--selftest"]),
             (f"../{SKILL}/scripts/read_sop.py", ["a26", "sku", "--also", "a25", "--series"]),
         ]
         for script, argv in checks:

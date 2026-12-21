@@ -6,7 +6,7 @@
   "updated_at": "2026-12-21",
   "note": "先按 SKILL.md 选路径，索引提供篇目信息。单独安装可运行 scripts/read_sop.py，tools/ 命令仅在完整仓库根目录运行。",
   "intent": {
-    "job_to_be_done": "仅看图、检查单图或识别文字时直接回答。提示词任务按原子或导演流程逐张、逐屏或逐镜交付。",
+    "job_to_be_done": "仅看图、验收单图或套图、识别文字时直接回答。提示词任务按原子或导演流程逐张、逐屏或逐镜交付。",
     "target_users": [
       "电商卖家与运营",
       "视觉设计师",
@@ -56,7 +56,7 @@
   "tools": [
     {
       "command": "python -X utf8 scripts/read_sop.py <aNN|director-main|director-detail> <main|detail|sku|model|video|reverse> [更多工位] [--series]",
-      "when": "技能根目录，已选规范后",
+      "when": "技能根目录，已选规范后。主图、详情图及其他套图加 --series",
       "returns": "Markdown 原文、匹配工位的输出契约与可选品牌锁"
     },
     {
@@ -73,6 +73,11 @@
       "command": "python tools/cli.py find-rule --query <关键词或规则id>",
       "returns": "JSON：规则全文与所属原子、工位",
       "when": "要核对某条具体判据（如「白底」「露脸」）出自哪篇"
+    },
+    {
+      "command": "python tools/brand_lock.py detail.json --reference main.json --json",
+      "when": "完整工具包内比对同款两组品牌锁。单组可省略 --reference main.json",
+      "returns": "完整前缀 prefix 和跨组共用段 shared_prefix。配置缺项或与基准不一致时报告字段并返回非零退出码"
     },
     {
       "command": "python tools/cli.py validate-prompt --file <路径> [--slots <槽位文件>] [--platform <平台>] [--scenario <场景>]",
@@ -101,7 +106,8 @@
     }
   ],
   "gates": [
-    "制作主图或详情图前，先联网查看同类独立站和竞品的主图、特写、生活场景，比较拍法，再锁定并逐张复用同一套用光",
+    "主图或详情图制作前联网查看同类独立站和竞品，优先对比 3～5 个品牌的主图、特写、功能展示和生活场景，记录来源、取舍和对应图号",
+    "依据实拍分析材质，逐张复用用光、白平衡、反差、饱和度、调色和材质设定。有成图时对照定稿主图逐张复核并检查返修结果",
     "清除未填字段和示例值，保留用户指定的字面符号",
     "该原子的 rules 逐条过一遍，冲突处写明取舍理由",
     "每条提示词以输出边界句收尾（禁止项、不得继承项）",

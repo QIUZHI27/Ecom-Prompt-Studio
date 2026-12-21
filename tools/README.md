@@ -26,6 +26,18 @@ python tools/cli.py validate-prompt --file prompt.txt --slots slots.json --platf
 
 平台、场景和品类可写入槽位 JSON，显式参数优先。只传提示词文件时仅做文本检查。省略场景沿用平台默认图规则。指定辅图、详情页等场景后，不套用首图的白底、比例和占比限制。以 `policy` 中实际生效的条件与来源版本为准。出现明确冲突时先核对输入。规则是项目内的保守基线，不能代替实际平台审核。
 
+## 核对主图与详情图的品牌锁
+
+在完成拍法调研和材质分析后，按[品牌锁规范](../skills/ecom-prompt-sop/references/_brand-lock.md)填写每组配置。新版保留原字段，旧配置须按提示补齐光线软硬、补光、白平衡、明暗反差、饱和度和材质表现。程序不改写输入文件。
+
+```bash
+python tools/brand_lock.py --template
+python tools/brand_lock.py main.json --json
+python tools/brand_lock.py detail.json --reference main.json --json
+```
+
+`--reference` 指向同款定稿配置。十项共用设定逐字相同才通过，背景、机位、镜头、排版及输出边界可按组变化。`prefix` 为本组完整前缀，`shared_prefix` 为共用段。退出码 1 表示字段无效或与基准不一致，2 表示参数或文件读取错误。此命令只在本地核对 JSON。联网调研和成图对照由使用 Skill 的 Agent 执行。
+
 ## 分批运行与改稿
 
 ```bash
