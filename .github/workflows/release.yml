@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Rehearsal only. Package as vX.Y.Z without publishing.'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VERSION_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+
+jobs:
+  tests:
+    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted && !github.event.forced)
+    uses: ./.github/workflows/skill-eval.yml
+
+  package:
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build and test both ZIPs
+        shell: bash
+        run: |
+          python -m pip install --quiet pillow
+          python .github/scripts/release.py "$VERSION_TAG" "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP/release"
+          sha256sum --check --strict SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: [tests, package]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # The write-enabled job handles data only. It never checks out or runs repository code.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact-id }}
+          merge-multiple: true
+          path: release
+          digest-mismatch: error
+      - name: Verify checksums and publish the tested tag
+        working-directory: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          full="Ecom-Prompt-Studio-$VERSION_TAG.zip"
+          skill="ecom-prompt-sop-$VERSION_TAG.zip"
+          sha256sum --text "$full" "$skill" | cmp - SHA256SUMS.txt
+          remote_sha=$(gh api "repos/$GH_REPO/commits/refs/tags/$VERSION_TAG" --jq .sha)
+          if [[ "$remote_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::The version tag no longer points to the tested commit."
+            exit 1
+          fi
+          gh release create "$VERSION_TAG" "$full" "$skill" SHA256SUMS.txt \
+            --verify-tag --target "$GITHUB_SHA" --title "ecom-prompt-sop $VERSION_TAG" --notes ""
+          gh release download "$VERSION_TAG" --dir "$RUNNER_TEMP/published"
+          for asset in "$full" "$skill" SHA256SUMS.txt; do
+            cmp "$asset" "$RUNNER_TEMP/published/$asset"
+          done

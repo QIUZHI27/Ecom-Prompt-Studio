@@ -9,6 +9,8 @@ on:
       - "tools/**"
       - "README*.md"
       - ".github/workflows/skill-eval.yml"
+      - ".github/workflows/release.yml"
+      - ".github/scripts/**"
   pull_request:
     paths:
       - "skills/**"
@@ -16,14 +18,17 @@ on:
       - "tools/**"
       - "README*.md"
       - ".github/workflows/skill-eval.yml"
+      - ".github/workflows/release.yml"
+      - ".github/scripts/**"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: skill-eval-${{ github.ref }}
-  cancel-in-progress: true
+  group: checks-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   static:
@@ -41,8 +46,10 @@ jobs:
       PYTHONUTF8: "1"
       DEEPSEEK_API_KEY: ""
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: frontmatter / 引用 / 路由覆盖 / 长度预算 / 占位符 / 密钥

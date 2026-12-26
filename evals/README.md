@@ -20,9 +20,30 @@ GitHub Actions 的 `skill-eval` 在 Windows 和 Ubuntu 上执行离线检查。�
 | `python evals/test_batch_revision.py` | 批次与版本、并发中断、失效领取、只读状态、联网授权和重试 |
 | `python evals/test_archive_recovery.py` | 子进程强制退出、续跑、回退和人工改动保护 |
 | `python evals/test_policy.py` | 平台与场景组合、跨命令一致性、模拟 OCR |
-| `python evals/test_release.py` | 两种发布包的范围、默认私库隔离和未审核样例拦截 |
+| `python evals/test_release.py` | 两种发布包的范围、私库隔离、版本标签、校验清单和打包失败保护 |
 
 完整命令见 [静态检查工作流](https://github.com/QIUZHI27/Ecom-Prompt-Studio/blob/main/.github/workflows/skill-eval.yml)。离线路由使用技能描述、关键词和结构化索引，结果只反映规则对这些输入的匹配情况。成图质量需要单独检查。
+
+## 标签发布与演练
+
+在 GitHub 的 [Release 工作流](https://github.com/QIUZHI27/Ecom-Prompt-Studio/actions/workflows/release.yml) 选择 **Run workflow**，填入形如 `v3.5.1` 的版本号即可演练。手动运行只测试和打包，产物在该次运行的 Artifacts 中保留 7 天。也可以从仓库根目录运行以下命令。
+
+```bash
+gh workflow run release.yml --ref main -f tag=v3.5.1
+```
+
+正式发布时，先把代码、双语说明和 CHANGELOG 提交到目标版本。下面以 `v3.5.1` 为例，请替换为未使用的正式版本号，确认当前提交后单独推送该标签。
+
+```bash
+git tag -a v3.5.1 -m "ecom-prompt-sop v3.5.1"
+git push origin refs/tags/v3.5.1
+```
+
+1. 新建的 `v主版.次版.修订号` 标签触发发布。三个数字段不带多余的前导零。普通分支、预发布后缀、移动或删除标签均不会发布。
+2. Windows 和 Ubuntu 复用 `skill-eval` 的全部检查。两端都通过后，打包任务才会从该提交的白名单文件生成完整包和独立技能包，解压试跑并生成 `SHA256SUMS.txt`。临时副本按标签更新下载链接、工具手册标题和 `toolkit_version`，保留接口自身的版本和历史记录，不回写仓库。
+3. 只有发布任务有写权限。它重新核对两份 ZIP 的摘要和远端标签指向，发布标题为 `ecom-prompt-sop v3.5.1` 的正式版，再下载三份附件逐字节复核。发布使用 GitHub 自带的令牌，无需配置个人令牌。
+
+测试或打包失败时，先查看失败任务的日志。临时故障可重跑该次工作流。需要改代码时，用包含修复的新版本标签发布。若下载复核失败，先核对已有 Release 和附件，流程不会覆盖同名正式版。
 
 ## 后端性能复测
 
