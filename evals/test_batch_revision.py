@@ -22,7 +22,8 @@ class QueueRevisions(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        # 队列会解析清单绝对路径，测试也须展开 Windows 临时目录的 8.3 短名。
+        self.root = Path(temp.name).resolve(strict=True)
         self.db = self.root / "queue.db"
         self.source = self.root / "p.txt"
         self.source.write_text("杯身通体白色", encoding="utf8")
