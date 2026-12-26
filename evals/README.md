@@ -15,14 +15,20 @@ GitHub Actions 的 `skill-eval` 在 Windows 和 Ubuntu 上执行离线检查。�
 | `python evals/test_read_sop.py` | 读取原文、交付工位、组合输入、品牌锁和错误参数 |
 | `python evals/test_archive_revision.py` | 多文件归档、版本递增、冲突检测和异常回退 |
 | `python evals/test_backend.py` | 后端命令、语料、图片检查和打包 |
-| `python evals/test_storage_queue.py` | SQLite、评分卡和队列恢复 |
-| `python evals/test_corpus_private.py` | 公开样例与私库、恢复预览、旧语料迁移、跨品类检索 |
-| `python evals/test_batch_revision.py` | 批次、内容摘要、历史任务、联网授权和重试分类 |
+| `python evals/test_storage_queue.py` | 分词与排序、SQLite、评分卡和队列恢复 |
+| `python evals/test_corpus_private.py` | 公开样例与私库、暂存校验、失败回滚、旧语料迁移、跨品类检索 |
+| `python evals/test_batch_revision.py` | 批次与版本、并发中断、失效领取、只读状态、联网授权和重试 |
 | `python evals/test_archive_recovery.py` | 子进程强制退出、续跑、回退和人工改动保护 |
 | `python evals/test_policy.py` | 平台与场景组合、跨命令一致性、模拟 OCR |
 | `python evals/test_release.py` | 两种发布包的范围、默认私库隔离和未审核样例拦截 |
 
 完整命令见 [静态检查工作流](https://github.com/QIUZHI27/Ecom-Prompt-Studio/blob/main/.github/workflows/skill-eval.yml)。离线路由使用技能描述、关键词和结构化索引，结果只反映规则对这些输入的匹配情况。成图质量需要单独检查。
+
+## 后端性能复测
+
+在源码根目录运行 `python -B -X utf8 evals/benchmark_backend.py`。脚本在临时目录生成清单和语料，验证去重、命中编号、分数、历史顺序、上一版文件和索引。每项计时包含命令行启动。默认预热 1 轮、测量 5 轮，输出每轮毫秒数、中位数和脚本摘要。
+
+如需对比两个版本，使用 `python -B -X utf8 evals/benchmark_backend.py --baseline ../baseline --rounds 7 --workers 4`。将 `../baseline` 换成另一份受信任的完整源码目录。脚本会实际执行两份源码中的命令，交替测量新旧版本，并在当前版本额外测试并发。比较串行结果时看两边的 `execute_40_w1`。这项基准只用于本机复测，离线 CI 不按墙钟耗时判定通过与否。
 
 ## 维护路由用例
 

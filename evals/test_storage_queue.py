@@ -69,6 +69,35 @@ class CorpusDatabase(LocalCase):
         with corpus.database(recover=True) as db:
             self.assertEqual(list(corpus._rows(db)), self.data[:1])
 
+    def test_query_term_scoring_matches_full_token_intersection(self):
+        self.assertEqual(corpus.tokenize(" 水杯-型号 SKU-12 A c_1 _x 冰，水！"),
+                         {"水", "杯", "水杯", "型", "号", "型号", "sku-12", "c_1", "_x", "冰"})
+        fields = ["水杯 水杯 保温", "SKU-12 / SKU-123 xsku-12 A_a x-y_ C_1", "水，杯", "杯垫",
+                  "Kx Kx İB", "水_杯。A", "水杯abc杯垫", "杯水"*200, "混合 _- -_"]
+        queries = ["水杯", "水", "杯垫", "sku-12", "x-y", "a_a C_1", "kx", "_- -_", "保温杯 SKU-12",
+                   "".join(chr(0x4e00 + i) for i in range(100)) + "水杯"]
+        for query in queries:
+            terms = corpus.tokenize(query)
+            for i, text in enumerate(fields):
+                title, tags = fields[i-1], fields[i-2]
+                item = {"title": title, "prompt": text, "tags": [tags]}
+                expected = sum(weight * len(terms & corpus.tokenize(field)) for weight, field in
+                               ((3, title), (2, tags), (1, text)))
+                if expected and query in title:
+                    expected += 6
+                self.assertEqual(corpus.score_entry(item, terms, query), expected, (query, item))
+
+    def test_common_queries_do_not_retokenize_candidates_and_keep_tie_order(self):
+        items = [dict(self.data[0], id=str(i), title="水杯", prompt="SKU-12 水杯"*10) for i in range(30)]
+        corpus.save(items)
+        for q in ("水杯", "水杯 SKU-12", "白底"):
+            fetched = list(corpus.read_corpus(query=q))
+            self.assertEqual(fetched, items)
+            with patch.object(corpus, "tokenize", wraps=corpus.tokenize) as tokenize:
+                hits = corpus.search(fetched, q, 5)
+                self.assertEqual([row for _, row in hits], items[:5])
+                self.assertEqual(tokenize.call_count, 1)
+
     def test_mirror_failure_rolls_back_fts_and_data(self):
         before = self.path.read_bytes()
         self.assertEqual(list(corpus.read_corpus()), self.data)
@@ -101,11 +130,15 @@ class CorpusDatabase(LocalCase):
             db.execute("INSERT INTO sample_fts(sample_fts) VALUES('integrity-check')")
 
     def test_missing_fts5_preserves_legacy_path(self):
+        original = self.path.read_bytes().replace(b"\n", b"\r\n").rstrip(b"\r\n")
+        self.path.write_bytes(original)
         with patch("corpus.database", side_effect=sqlite3.OperationalError("no such module: fts5")), \
                 patch("sys.stderr"):
             self.assertEqual(list(corpus.read_corpus()), self.data)
             self.assertEqual(corpus.add_entry(dict(id=None, title="保温杯", prompt="第三条")), ("c003", 3))
         self.assertEqual(len(list(corpus.read_corpus())), 3)
+        self.assertEqual((self.root / "previous.jsonl").read_bytes(), original)
+        self.assertTrue(self.path.read_bytes().startswith(original + b"\n"))
 
 
 class Binding(LocalCase):

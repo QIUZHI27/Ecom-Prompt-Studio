@@ -1,4 +1,4 @@
-# 命令行工具 · v3.4.0
+# 命令行工具
 
 在源码或完整工具包根目录使用 Python 3.12。图片像素检查需要 Pillow。只用 Codex 看图或读字时，无需运行这些命令。
 
@@ -11,6 +11,8 @@ python tools/corpus.py health
 ```
 
 新增内容保存在个人数据目录。Windows 默认使用 `%LOCALAPPDATA%\Ecom-Prompt-Studio\corpus`，也可用环境变量 `ECOM_PROMPT_HOME` 指向单独的数据根目录。私库包含完整文案，队列历史也可能包含本地路径和检查内容，应与分发包分开保存。搜索和列出时会合并公共样例。传入 `--db` 则只操作独立语料库。
+
+私库新增记录时，工具会分块复制现有 JSONL，只编码新增记录，核验两份暂存文件后再换版。已有记录的换行和编码标记会保留。仍需为上一版和新版预留磁盘空间。向独立库执行 `import-jsonl` 时会逐行校验，末行损坏或编号重复会撤销本次整批导入。
 
 旧版语料已保留在原目录时，先运行 `python tools/corpus.py migrate` 查看待导入数量。也可传入旧 JSONL 路径，或用 `--legacy-db` 从原技能目录的隐藏 SQLite 索引读取。确认来源后在同一命令上加 `--apply`。同编号同内容跳过，冲突时先处理副本，避免修改原件。
 
@@ -46,6 +48,18 @@ python tools/batch.py status
 python tools/batch.py status --batch-id demo --results
 python tools/batch.py resume --batch-id demo
 ```
+
+大量互相独立的离线任务可以并发执行。当前源码支持 `--workers`，已发布的 v3.4.0 包省略该参数即可。
+
+```bash
+python tools/batch.py run tasks.jsonl --batch-id cups --workers 4 --limit 40
+python tools/batch.py resume --batch-id cups --workers 4
+python tools/batch.py status --batch-id cups --results
+```
+
+`run` 和 `resume` 默认串行。`--workers` 接受 1 至 8，每个工作线程同时最多运行一个任务命令。图片检查还会调用独立的检查脚本，批量处理大图时建议从 2 开始。在线 OCR 仅支持 `--workers 1`。同一库仍由一个执行器负责领取任务和记录结果，另一终端可以用 `status` 读取已提交进度。
+
+`--limit` 限制所有工作线程合计领取的次数，包含重试。并发时任务可能先后完成，`--results` 仍按入队顺序列出任务，每个任务的 `history` 按尝试顺序排列。中断后用原批次名续跑，未完成的离线尝试会留下 `interrupted` 记录。执行中输入变化时会丢弃该次结果，重新提交前请确认文件已保存。
 
 按[示例清单](batch.example.jsonl)填写 JSONL 或 JSON 数组。文件路径相对清单所在目录。默认库在 `out/batch.sqlite3`，可用 `--db` 改为项目专用队列，不能与语料库共用。旧任务库首次打开时在事务中升级到第 2 版，原任务归入 `legacy` 批次，首次执行重新核对输入。升级前建议关闭旧执行器并保留原库副本。
 
@@ -90,8 +104,8 @@ python tools/archive_revision.py "款目录" --recover 2026-12-17/v001
 ## 在本地构建
 
 ```bash
-python tools/package_skill.py --verify --output dist/Ecom-Prompt-Studio-v3.4.0.zip
-python tools/package_skill.py --skill-only --verify --output dist/ecom-prompt-sop-v3.4.0.zip
+python tools/package_skill.py --verify --output dist/Ecom-Prompt-Studio-local.zip
+python tools/package_skill.py --skill-only --verify --output dist/ecom-prompt-sop-local.zip
 ```
 
 两个包都只允许经核对的公共样例。若提示样例已被改动，先迁移并核对旧语料，保留可恢复副本，再从已知版本恢复公共样例。只有维护者审核新的公开内容后才应更新打包器中的摘要。

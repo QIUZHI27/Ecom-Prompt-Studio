@@ -82,6 +82,30 @@ class PrivateCorpus(unittest.TestCase):
             self.assertEqual(self.private.read_bytes(), current)
             self.assertEqual(self.cli("export-jsonl", "--last-good"), last)
 
+    def test_small_migration_only_decodes_matching_and_added_rows(self):
+        from argparse import Namespace
+
+        self.private.parent.mkdir(parents=True)
+        existing = [dict(self.cup, id=str(i)) for i in range(200)]
+        self.private.write_text(corpus._serialize(existing), encoding="utf8")
+        source = self.root / "delta.jsonl"
+        args = Namespace(source=source, db=None, legacy_db=False, apply=True)
+        source.write_text(corpus._serialize([existing[90], self.lipstick]), encoding="utf8")
+        with patch.multiple(corpus, ENTRIES=self.private, CORPUS_DIR=self.private.parent):
+            with corpus.database():
+                pass
+            with patch.object(corpus.json, "loads", wraps=corpus.json.loads) as decode:
+                report = corpus.migrate(args)
+                self.assertEqual((report["added"], report["skipped"]), (1, 1))
+                self.assertLessEqual(decode.call_count, 4)
+            snapshot = self.private.read_bytes()
+            source.write_text(corpus._serialize([self.cup, dict(existing[60], title="冲突")]), encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "同编号"):
+                corpus.migrate(args)
+            self.assertEqual(self.private.read_bytes(), snapshot)
+            self.assertEqual(list(corpus.read_corpus()), existing + [self.lipstick])
+            self.assertTrue(corpus.health()["ok"])
+
     def test_old_index_read_only_when_legacy_file_is_broken(self):
         old = self.root / "old.db"
         self.cli("import-jsonl", self.public, "--db", old)
@@ -150,6 +174,82 @@ class PrivateCorpus(unittest.TestCase):
         self.assertEqual(self.private.read_bytes(), edited)
         self.assertEqual(Path(report["backup"]).read_bytes(), now)
         self.assertTrue(json.loads(self.cli("health"))["ok"])
+
+    def test_append_reuses_exact_source_bytes_and_only_decodes_new_rows(self):
+        self.private.parent.mkdir(parents=True)
+        entries = [dict(self.cup, id=f"old{i}", extension={"index": i}) for i in range(120)]
+        content = "\r\n\r\n".join(json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+                                 for row in entries).encode("utf-8-sig")
+        self.private.write_bytes(content)
+        new = dict(self.lipstick, id="new")
+        with patch.multiple(corpus, ENTRIES=self.private, CORPUS_DIR=self.private.parent):
+            with corpus.database():
+                pass
+            with patch.object(corpus.json, "loads", wraps=corpus.json.loads) as decode:
+                self.assertEqual(corpus.add_entry(new), ("new", 121))
+                self.assertLessEqual(decode.call_count, 1)
+            self.assertEqual(self.private.with_name("previous.jsonl").read_bytes(), content)
+            self.assertEqual(self.private.read_bytes(), content + b"\n" + corpus._serialize([new]).encode())
+            self.assertEqual(list(corpus.read_corpus()), entries + [new])
+            self.assertTrue(corpus.health()["ok"])
+            with closing(sqlite3.connect(self.db)) as db:
+                source = db.execute("SELECT value FROM corpus_meta WHERE key='source'").fetchone()[0]
+                self.assertEqual(source, corpus._stamp())
+
+    def test_concurrent_external_edit_cancels_append_without_publishing_or_losing_mirror(self):
+        self.cli(*self.add)
+        old = self.private.read_bytes()
+        changed = old.replace("内部".encode(), "外部".encode())
+        self.assertNotEqual(old, changed)
+        insert = corpus._insert
+
+        def edit(db, row):
+            insert(db, row)
+            self.private.write_bytes(changed)
+
+        with (patch.multiple(corpus, ENTRIES=self.private, CORPUS_DIR=self.private.parent),
+              patch.object(corpus, "_insert", side_effect=edit),
+              self.assertRaisesRegex(ValueError, "变化")):
+            corpus.add_entry(dict(self.cup, id="new"))
+        self.assertEqual(self.private.read_bytes(), changed)
+        self.assertFalse(self.private.with_name("previous.jsonl").exists())
+        self.assertEqual(json.loads(self.cli("export-jsonl", "--last-good")), json.loads(old))
+        self.assertEqual(list(self.private.parent.glob(".*.tmp")), [])
+
+    def test_append_verifies_staged_files_before_replacing_either_copy(self):
+        self.cli(*self.add)
+        self.cli(*self.add)
+        previous = self.private.with_name("previous.jsonl")
+        before = self.private.read_bytes(), previous.read_bytes()
+        copy = corpus._copy_prefix
+
+        def corrupt(output, backup, stamp, digest):
+            copy(output, backup, stamp, digest)
+            if damage == "backup":
+                backup.write_bytes(b"broken")
+            else:
+                output.write(b"broken")
+
+        with patch.multiple(corpus, ENTRIES=self.private, CORPUS_DIR=self.private.parent), \
+                patch.object(corpus, "_copy_prefix", side_effect=corrupt):
+            for damage in ("backup", "output"):
+                with self.subTest(damage=damage), self.assertRaisesRegex(ValueError, "校验"):
+                    corpus.add_entry(dict(self.cup, id="new"))
+                self.assertEqual((self.private.read_bytes(), previous.read_bytes()), before)
+                self.assertTrue(corpus.health()["ok"])
+                self.assertEqual(list(self.private.parent.glob(".*.tmp")), [])
+
+    def test_late_invalid_import_rolls_back_rows_and_full_text_index(self):
+        independent = self.root / "independent.db"
+        self.cli("import-jsonl", self.public, "--db", independent)
+        path = self.root / "bulk.jsonl"
+        rows = [dict(self.cup, id=f"item-{i}", prompt=f"独立样本 {i}") for i in range(300)]
+        for bad in ["{", json.dumps(self.cup), json.dumps(rows[0])]:
+            path.write_text(corpus._serialize(rows) + bad, encoding="utf8")
+            self.cli("import-jsonl", path, "--db", independent, code=2)
+            self.assertEqual(list(corpus.read_corpus(independent)), [self.cup, self.lipstick])
+            self.assertEqual(list(corpus.read_corpus(independent, "独立")), [])
+            self.assertTrue(corpus.health(independent)["ok"])
 
     def test_foreign_mirror_cannot_be_used_as_standalone_db(self):
         self.cli(*self.add)

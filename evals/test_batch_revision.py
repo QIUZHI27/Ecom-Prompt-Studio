@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import closing, redirect_stdout
 from pathlib import Path
@@ -56,6 +57,239 @@ class QueueRevisions(unittest.TestCase):
         self.assertEqual(self.call("run", self.manifest(self.text), "--batch-id", "A")["total"], 1)
         self.call("resume", "--batch-id", "unknown", expected=2)
 
+    def test_bulk_prepare_single_commit_and_rollback_after_late_failure(self):
+        path = self.manifest(*(dict(self.text, id=str(i)) for i in range(12)))
+        args = argparse.Namespace(manifest=path, batch_id="bulk", allow_ocr=False,
+                                  retry_failed=False, results=False)
+        with closing(sqlite3.connect(self.db)) as db, redirect_stdout(io.StringIO()):
+            db.row_factory = sqlite3.Row
+            batch.initialize(db, create=True)
+            trace = []
+            db.set_trace_callback(trace.append)
+            self.assertEqual(batch.run_queue(db, args, False), 0)
+            # 末尾的 status 另开一个只读事务。
+            self.assertEqual(trace.count("COMMIT"), 2)
+            original = db.execute("SELECT id,spec,fingerprint FROM jobs ORDER BY id").fetchall()
+            self.assertEqual(len(original), 12)
+            self.assertTrue(all(r["fingerprint"] for r in original))
+        self.source.write_text("新版保温杯", encoding="utf8")
+        self.manifest(self.text, dict(self.text, id="0"), dict(self.text, id="1"))
+        with closing(sqlite3.connect(self.db)) as db, \
+                patch.object(batch, "fingerprint", side_effect=["changed", OSError("read failed")]):
+            db.row_factory = sqlite3.Row
+            with self.assertRaisesRegex(OSError, "read failed"):
+                batch.run_queue(db, args, False)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.row_factory = sqlite3.Row
+            self.assertEqual(db.execute("SELECT id,spec,fingerprint FROM jobs ORDER BY id").fetchall(), original)
+
+    def test_status_is_read_only_single_snapshot_and_counts_all_batches(self):
+        items = (self.text, dict(self.text, id="other"))
+        path = self.manifest(*items)
+        self.call("run", path, "--batch-id", "A", "--limit", "1")
+        self.call("enqueue", path, "--batch-id", "B")
+        before = self.db.read_bytes()
+        with closing(sqlite3.connect(self.db.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA query_only=ON")
+            for name, expected in [(None, {"A": 2, "B": 2}), ("A", {"A": 2}), ("B", {"B": 2})]:
+                output, sql = io.StringIO(), []
+                db.set_trace_callback(sql.append)
+                with redirect_stdout(output):
+                    args = argparse.Namespace(batch_id=name, results=True)
+                    self.assertEqual(batch.run_queue(db, args, False), 0)
+                report = json.loads(output.getvalue())
+                self.assertEqual(report["batches"], expected)
+                self.assertEqual(report["total"], sum(expected.values()))
+                self.assertEqual(report["verdicts"], {"passed": 1} if "A" in expected else {})
+                self.assertEqual(report["counts"]["pending"], report["total"] - int("A" in expected))
+                self.assertEqual(sum(len(row["history"]) for row in report["jobs"]), int("A" in expected))
+                self.assertEqual(sum("GROUP BY" in stmt for stmt in sql), 1)
+                self.assertEqual(sql.count("BEGIN"), 1)
+                self.assertEqual(sql.count("COMMIT"), 1)
+        self.assertEqual(self.db.read_bytes(), before)
+        self.assertIn("未找到批次", self.call("status", "--batch-id", "missing", expected=2)["error"])
+
+    def test_jsonl_physical_lines_bom_and_line_numbers(self):
+        path = self.root / "清单.jsonl"
+        for bad in ("{", "null", json.dumps(self.text)):
+            path.write_text("\n" + json.dumps(self.text) + "\n\n" + bad + "\n", encoding="utf-8-sig")
+            self.assertIn("第 4 行", self.call("enqueue", path, expected=2)["error"])
+            self.assertEqual(self.call("status")["total"], 0)
+        odd = dict(self.text, id="分\u2028隔")
+        path.write_text("\n" + json.dumps(odd, ensure_ascii=False) + "\n", encoding="utf-8-sig")
+        self.assertEqual(self.call("enqueue", path, "--results")["jobs"][0]["id"], odd["id"])
+        path.write_text("\n [\n" + json.dumps(self.text) + "\n]\n", encoding="utf-8-sig")
+        self.assertEqual(self.call("enqueue", path)["enqueued"], 1)
+        path.write_text("\n \t\n", encoding="utf8")
+        self.assertIn("为空", self.call("enqueue", path, expected=2)["error"])
+        path.write_bytes(json.dumps(self.text).encode() + b"\n\n\x83")
+        self.assertIn("第 3 行", self.call("enqueue", path, expected=2)["error"])
+
+    def test_module_helpers_keep_path_and_direct_claim_contract(self):
+        spec = json.loads(batch.normalize(self.text, self.root)[1])
+        self.assertEqual(list(batch.dependencies(spec)), [TOOLS / "cli.py", self.source, TOOLS / "slop_check.py"])
+        self.call("enqueue", self.manifest(self.text), "--batch-id", "one")
+        with closing(sqlite3.connect(self.db)) as db:
+            db.row_factory = sqlite3.Row
+            batch.select_jobs(db, "one")
+            job, delay = batch.claim(db, batch.SCOPE)
+            self.assertEqual((delay, job["id"], job["attempts"]), (0, "cup", 1))
+            batch.finish(db, job, spec, batch.Result(0, {}, None, "passed"))
+            self.assertEqual(batch.claim(db, batch.SCOPE), (None, 0))
+
+    def test_invalid_stored_spec_returns_queue_error_without_partial_refresh(self):
+        self.call("enqueue", self.manifest(self.text, dict(self.text, id="bad")))
+        self.source.write_text("改稿", encoding="utf8")
+        with closing(sqlite3.connect(self.db)) as db, db:
+            previous = db.execute("SELECT fingerprint FROM jobs WHERE id='cup'").fetchone()
+            spec = json.loads(db.execute("SELECT spec FROM jobs WHERE id='bad'").fetchone()[0])
+        for invalid in [[], dict(spec, cwd="bad\0path"),
+                        *({k: v for k, v in spec.items() if k != key}
+                          for key in ("timeout", "retry_delay", "max_attempts"))]:
+            with self.subTest(spec=invalid), closing(sqlite3.connect(self.db)) as db:
+                with db:
+                    db.execute("UPDATE jobs SET spec=? WHERE id='bad'", (json.dumps(invalid),))
+                self.assertIn("bad", self.call("resume", "--workers", "2", expected=2)["error"])
+                self.assertEqual(db.execute("SELECT fingerprint FROM jobs WHERE id='cup'").fetchone(), previous)
+                self.assertEqual(db.execute("SELECT DISTINCT state,attempts FROM jobs").fetchall(), [("pending", 0)])
+                self.assertEqual(db.execute("SELECT count(*) FROM attempts").fetchone()[0], 0)
+
+    def test_old_completion_cannot_overwrite_a_new_claim(self):
+        self.call("enqueue", self.manifest(self.text))
+        with closing(sqlite3.connect(self.db)) as db:
+            db.row_factory = sqlite3.Row
+            first, _ = batch.claim(db)
+            spec = json.loads(first["spec"])
+            batch.finish(db, first, spec, batch.Result(1, None, "busy", "system_error", True))
+            second, _ = batch.claim(db)
+            self.assertEqual(second["attempts"], 2)
+            with self.assertRaisesRegex(ValueError, "领取"):
+                batch.finish(db, first, spec, batch.Result(0, {"stale": True}, None, "passed"))
+            batch.finish(db, second, spec, batch.Result(0, {"ok": True}, None, "passed"))
+            with self.assertRaisesRegex(ValueError, "领取"):
+                batch.finish(db, second, spec, batch.Result(0, {"duplicate": True}, None, "passed"))
+            job = batch.status(db, True)["jobs"][0]
+            self.assertEqual(job["output"], {"ok": True})
+            self.assertEqual([r["state"] for r in job["history"]], ["retry", "succeeded"])
+
+    def test_scoped_dispatch_retries_in_order_without_rescanning_other_batches(self):
+        self.call("enqueue", self.manifest(self.text), "--batch-id", "other")
+        path = self.manifest(*(dict(self.text, id=k, retry_delay=2, args=["--file", k])
+                               for k in ("z", "a", "b")))
+        self.call("enqueue", path, "--batch-id", "this")
+        seen = []
+
+        def run(spec, online):
+            seen.append(spec["args"][-1])
+            if len(seen) == 1:
+                return batch.Result(1, None, "busy", "system_error", True)
+            return batch.Result(0, {"ok": True}, None, "passed")
+
+        args = argparse.Namespace(limit=None, allow_ocr=False)
+        with closing(sqlite3.connect(self.db)) as db, patch.object(batch, "execute", side_effect=run), \
+                patch("batch.time.time", return_value=100) as clock, \
+                patch("batch.time.sleep", side_effect=lambda n: setattr(clock, "return_value", clock.return_value + n)):
+            db.row_factory = sqlite3.Row
+            with db:
+                batch.select_jobs(db, "this")
+            sql = []
+            db.set_trace_callback(sql.append)
+            self.assertEqual(batch.drain(db, args), 4)
+            self.assertEqual(seen, ["z", "a", "b", "z"])
+            self.assertEqual(clock.return_value, 102)
+            self.assertEqual(batch.status(db)["counts"], {"pending": 1, "succeeded": 3})
+            claims = [s for s in sql if "ORDER BY ready" in s]
+            self.assertTrue(claims)
+            plan = [row[3] for row in db.execute("EXPLAIN QUERY PLAN " + claims[0])]
+            self.assertTrue(any("selected_ready" in step for step in plan), plan)
+            self.assertFalse(any("TEMP B-TREE" in step for step in plan), plan)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+
+    def test_workers_overlap_but_only_scheduler_touches_queue_and_hashes(self):
+        files = [self.root / f"{i}.txt" for i in range(4)]
+        for path in files:
+            path.write_text("白色", encoding="utf8")
+        tasks = [dict(self.text, id=p.stem, args=["--file", p.name]) for p in files]
+        self.call("enqueue", self.manifest(*tasks))
+        started = threading.Barrier(2, timeout=4)
+        coordinator = threading.get_ident()
+        seen = []
+        original = batch.fingerprint
+
+        def track(*args, **kwargs):
+            self.assertEqual(threading.get_ident(), coordinator)
+            return original(*args, **kwargs)
+
+        def run(spec, online):
+            self.assertFalse(online)
+            self.assertNotEqual(threading.get_ident(), coordinator)
+            key = spec["args"][-1]
+            seen.append(key)
+            started.wait()
+            if key == "0.txt":
+                files[0].write_text("改稿", encoding="utf8")
+            return batch.Result(0, {"file": key}, None, "passed")
+
+        with closing(sqlite3.connect(self.db)) as db, patch.object(batch, "execute", side_effect=run), \
+                patch.object(batch, "fingerprint", side_effect=track):
+            db.row_factory = sqlite3.Row
+            batch.select_jobs(db, None)
+            self.assertEqual(batch.drain(db, argparse.Namespace(limit=2, workers=2, allow_ocr=False)), 2)
+            self.assertCountEqual(seen, ["0.txt", "1.txt"])
+            jobs = batch.status(db, True)["jobs"]
+            self.assertEqual([j["state"] for j in jobs], ["failed", "succeeded", "pending", "pending"])
+            self.assertEqual([len(j["history"]) for j in jobs], [1, 1, 0, 0])
+            self.assertIsNone(jobs[0]["output"])
+            self.assertEqual(jobs[1]["output"], {"file": "1.txt"})
+        report = self.call("resume", "--workers", "2", "--results")
+        self.assertEqual((report["executed"], report["verdicts"]), (3, {"passed": 4}))
+        self.assertEqual(self.call("resume", "--workers", "2")["executed"], 0)
+
+    def test_workers_real_cli_limit_scope_errors_and_ocr_exclusion(self):
+        path = self.manifest(self.text, dict(self.text, id="bad", args=["--file", "absent.txt"]),
+                             dict(self.text, id="later"))
+        for options in (["0"], ["9"], ["2", "--allow-ocr"]):
+            self.assertIn("--workers", self.call("run", path, "--workers", *options, expected=2)["error"])
+        self.assertFalse(self.db.exists())
+        self.call("enqueue", path, "--batch-id", "keep")
+        report = self.call("run", path, "--batch-id", "run", "--workers", "3",
+                           "--limit", "2", "--results", expected=1)
+        self.assertEqual((report["enqueued"], report["executed"]), (3, 2))
+        self.assertEqual(report["counts"], {"failed": 1, "pending": 1, "succeeded": 1})
+        self.assertEqual([j["id"] for j in report["jobs"]], ["cup", "bad", "later"])
+        self.assertEqual(self.call("status", "--batch-id", "keep")["counts"], {"pending": 3})
+        self.assertEqual(self.call("resume", "--batch-id", "run", "--workers", "2",
+                                   expected=1)["executed"], 1)
+
+    def test_parallel_crash_recovers_each_claim_and_releases_writer_lock(self):
+        self.call("enqueue", self.manifest(*(dict(self.text, id=str(i)) for i in range(3))))
+        # 两个子任务都已领取时直接结束测试执行器，跳过 finally 和正常关库。
+        crash = """
+import os, sys, threading
+sys.path.insert(0, sys.argv.pop(1))
+import batch
+barrier = threading.Barrier(2, timeout=5)
+def interrupt(*args):
+    barrier.wait()
+    os._exit(91)
+batch.execute = interrupt
+sys.exit(batch.main())
+"""
+        result = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", "-c", crash, TOOLS,
+                                 "--db", self.db, "resume", "--workers", "2"], cwd=self.root,
+                                env={**os.environ, "DEEPSEEK_API_KEY": ""},
+                                capture_output=True, timeout=15, encoding="utf8", check=False)
+        self.assertEqual(result.returncode, 91, result.stderr)
+        self.assertEqual(self.call("status")["counts"], {"running": 2, "pending": 1})
+        resumed = self.call("resume", "--workers", "2", "--results")
+        self.assertEqual((resumed["executed"], resumed["verdicts"]), (3, {"passed": 3}))
+        for i, job in enumerate(resumed["jobs"]):
+            self.assertEqual(job["attempts"], 1)
+            history = ["interrupted", "succeeded"] if i < 2 else ["succeeded"]
+            self.assertEqual([h["state"] for h in job["history"]], history)
+        self.assertEqual(self.call("resume", "--workers", "2")["executed"], 0)
+
     def test_same_path_same_length_edit_rechecks_only_affected_task(self):
         self.source.write_text("白色保温杯", encoding="utf8")
         query = dict(id="lookup", command="query-atom", args=["--category", "杯壶"])
@@ -100,6 +334,43 @@ class QueueRevisions(unittest.TestCase):
         self.assertNotEqual(prior, batch.fingerprint(spec, False))
         image = dict(self.image, cwd=str(self.root))
         self.assertNotEqual(batch.fingerprint(image, False), batch.fingerprint(image, True))
+
+    def test_shared_hashes_only_live_during_prepare_and_never_cover_user_files(self):
+        atoms = self.root / "_atoms"
+        atoms.mkdir()
+        rule = atoms / "a01.json"
+        rule.write_bytes(b"first")
+        find = {"command": "find-rule", "args": ["--query", "白底"]}
+        tasks = [dict(find, id="f1"), dict(find, id="f2", args=["--query", "材质"]),
+                 self.text, dict(self.text, id="text2")]
+        args = argparse.Namespace(manifest=self.manifest(*tasks), batch_id="x", results=False,
+                                  allow_ocr=False, retry_failed=False)
+
+        def enqueue():
+            with closing(sqlite3.connect(self.db)) as db, redirect_stdout(io.StringIO()), \
+                    patch.object(Path, "glob", autospec=True, side_effect=Path.glob) as glob, \
+                    patch.object(batch.hashlib, "file_digest", wraps=batch.hashlib.file_digest) as hashed:
+                db.row_factory = sqlite3.Row
+                self.assertEqual(batch.run_queue(db, args, False), 0)
+                glob.assert_called_once_with(atoms, "a[0-9][0-9].json")
+                paths = [Path(call.args[0].name) for call in hashed.call_args_list]
+                self.assertEqual(paths.count(rule), 1)
+                self.assertEqual(paths.count(self.source), 2)
+                return dict(db.execute("SELECT id, fingerprint FROM jobs"))
+
+        with patch.object(batch, "REF", self.root):
+            before = enqueue()
+            stamp = rule.stat()
+            rule.write_bytes(b"other")
+            os.utime(rule, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            after = enqueue()
+            extra = atoms / "a02.json"
+            extra.write_bytes(b"next")
+            added = enqueue()
+            extra.unlink()
+            self.assertEqual(enqueue(), after)
+        for left, right in ((before, after), (after, added)):
+            self.assertEqual({key for key in left if left[key] != right[key]}, {"f1", "f2"})
 
     def test_inflight_edit_never_publishes_old_success(self):
         self.call("enqueue", self.manifest(self.text))
@@ -198,6 +469,69 @@ class QueueRevisions(unittest.TestCase):
         self.assertEqual(self.call("resume", "--retry-failed", expected=1)["executed"], 0)
         self.assertEqual(self.simulate_ocr("unknown", expected=1)["executed"], 0)
         self.assertEqual(self.simulate_ocr("unavailable", "synthetic-key", retry=True)["executed"], 1)
+
+    def test_broken_online_reports_are_held_even_when_inputs_change(self):
+        spec = dict(self.image, cwd=str(self.root), timeout=1)
+        for output in ("", "partial", "{}", '{"report":[{"checks":[{}]}]}',
+                       '{"report":[{"verdict":"pass","metrics":{"ocr":"invalid"}}]}'):
+            proc = subprocess.CompletedProcess([], 0, output, "")
+            with self.subTest(output=output), patch("subprocess.run", return_value=proc):
+                online = batch.execute(spec, True)
+                self.assertEqual((online.code, online.verdict, online.transient), (-1, "needs_review", False))
+                self.assertEqual(batch.execute(spec, False).verdict, "system_error")
+        interrupted = subprocess.CompletedProcess([], -9, "partial", "interrupted")
+        args = argparse.Namespace(manifest=self.manifest(self.image), batch_id="image", limit=None,
+                                  allow_ocr=True, retry_failed=False, results=True)
+        with closing(sqlite3.connect(self.db)) as db, redirect_stdout(io.StringIO()), \
+                patch("subprocess.run", return_value=interrupted) as runner:
+            db.row_factory = sqlite3.Row
+            self.assertEqual(batch.run_queue(db, args, True), 1)
+            self.assertEqual(runner.call_count, 1)
+        (self.root / "cup.png").write_bytes(b"changed")
+        self.assertEqual(self.simulate_ocr("unavailable", expected=1)["executed"], 0)
+        self.assertEqual(self.simulate_ocr("unavailable", retry=True)["executed"], 1)
+
+    def test_nested_online_checker_errors_require_review_but_preflight_errors_do_not(self):
+        image = self.root / "cup.png"
+        image.write_bytes(b"mock")
+
+        def check(response, extra=None):
+            argv = [str(image), "--platform", "amazon", *(extra or [])]
+            out = io.StringIO()
+            with patch.object(batch.cli, "_run_script", return_value=response) as checker, redirect_stdout(out):
+                code = batch.cli.main(["check-output", *argv, "--allow-ocr"])
+            proc = subprocess.CompletedProcess([], code, out.getvalue(), "")
+            spec = dict(self.image, args=argv, cwd=str(self.root), timeout=1)
+            with patch("subprocess.run", return_value=proc):
+                result = batch.execute(spec, True)
+            return checker.call_count, result
+
+        for code, output in [(0, "partial"), (0, ""), (1, ""), (1, "[]"), (2, "{}"), (-1, "")]:
+            with self.subTest(exit=code, stdout=output):
+                calls, result = check({"exit": code, "stdout": output, "stderr": "simulated"})
+                self.assertEqual((calls, result.code, result.verdict, result.transient),
+                                 (1, -1, "needs_review", False))
+        calls, result = check(None, ["--require-hash"])
+        self.assertEqual((calls, result.verdict), (0, "input_error"))
+        image.unlink()
+        calls, result = check(None)
+        self.assertEqual((calls, result.verdict), (0, "input_error"))
+
+    def test_online_pass_requires_confirmed_ocr_and_known_status(self):
+        for metrics in [{}, {"ocr": {}}, {"ocr": {"status": "done", "error_kind": "transient"}},
+                        {"ocr": {"status": "other"}}, {"ocr": {"status": "skipped", "error_kind": "other"}}]:
+            entry = {"verdict": "pass", "metrics": metrics}
+            with self.subTest(metrics=metrics):
+                result = batch.image_result({"report": [entry]}, 0, None, True)
+                self.assertEqual((result.code, result.verdict, result.transient), (-1, "needs_review", False))
+        entry = {"verdict": "pass", "metrics": {"ocr": {"status": "done"}}}
+        self.assertEqual(batch.image_result({"report": [entry]}, 0, None, True).verdict, "passed")
+        for verdict in (None, "pass", "unexpected"):
+            entry = {"verdict": verdict, "metrics": {"ocr": {"status": "skipped", "error_kind": "transient"}}}
+            result = batch.image_result({"report": [entry]}, 0, None, True)
+            self.assertEqual((result.verdict, result.transient), ("needs_review", False))
+        entry = {"verdict": "fail", "checks": [{"id": "format", "status": "fail"}]}
+        self.assertEqual(batch.image_result({"report": [entry]}, 1, None, True).verdict, "needs_revision")
 
     def legacy_db(self, state, malformed=False):
         spec = batch.normalize(self.image if state in ("running", "retry", "failed") else self.text, self.root)[1]

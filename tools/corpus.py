@@ -30,6 +30,7 @@ import shutil
 import sqlite3
 import sys
 from contextlib import closing, contextmanager, nullcontext
+from itertools import pairwise
 import time
 from pathlib import Path
 
@@ -58,30 +59,35 @@ def data_home():
 PUBLIC = HERE.parent / "skills/ecom-prompt-sop/references/_corpus/entries.jsonl"
 CORPUS_DIR = data_home() / "corpus"
 ENTRIES = CORPUS_DIR / "entries.jsonl"
+_WORDS = re.compile(r"[a-z0-9_-]{2,}")
+_CHINESE = re.compile(r"[\u4e00-\u9fff]+")
 
 
 def tokenize(text):
-    """中文按 2-gram，英文数字按词。零依赖，够做相似度排序。"""
+    """中文按连续单字和双字，英文、数字、横线及下划线按完整词。"""
     text = str(text or "").lower()
-    tokens = set()
-    buf = ""
-    for ch in text:
-        if ch.isascii() and (ch.isalnum() or ch in "-_"):
-            buf += ch
-        else:
-            if len(buf) >= 2:
-                tokens.add(buf)
-            buf = ""
-            if "\u4e00" <= ch <= "\u9fff":
-                tokens.add(ch)
-    if len(buf) >= 2:
-        tokens.add(buf)
-
-    cn = "".join(ch if "\u4e00" <= ch <= "\u9fff" else " " for ch in text)
-    for seg in cn.split():
-        for i in range(len(seg) - 1):
-            tokens.add(seg[i:i + 2])
+    tokens = set(_WORDS.findall(text))
+    for seg in _CHINESE.findall(text):
+        tokens.update(seg)
+        tokens.update(a + b for a, b in pairwise(seg))
     return tokens
+
+
+def _overlap(terms, text):
+    """等价于 len(terms & tokenize(text))。长查询切回集合求交，限制重复扫描。"""
+    if len(terms) > 64:
+        return len(terms & tokenize(text))
+    words = None
+    count = 0
+    for term in terms:
+        if term.isascii():
+            if words is None:
+                words = set(_WORDS.findall(text.lower()))
+            count += term in words
+        else:
+            # 中文词元只含一两个连续汉字，子串匹配不会跨过标点或空格。
+            count += term in text
+    return count
 
 
 def validate_entry(entry, ids):
@@ -124,24 +130,57 @@ def load():
     return list(iter_entries(ENTRIES))
 
 
+def _line(entry):
+    return json.dumps(entry, ensure_ascii=False, allow_nan=False) + "\n"
+
+
 def _serialize(entries):
-    return "".join(json.dumps(e, ensure_ascii=False, allow_nan=False) + "\n" for e in entries)
+    return "".join(map(_line, entries))
 
 
 def save(entries):
     write_text_atomic(ENTRIES, _serialize(entries))
 
 
-def _publish(rows, stamp):
-    with staged_path(ENTRIES) as temp:
-        with temp.open("w", encoding="utf8", newline="\n") as f:
-            f.write(_serialize(rows))
+def _copy_prefix(output, backup, stamp, digest):
+    """一次读取原件，同步写入上一版和新版前缀。保留 BOM、换行及扩展字段原貌。"""
+    buffer = memoryview(bytearray(256 * 1024))
+    last = None
+    with ENTRIES.open("rb") as source, backup.open("wb") as previous:
+        while size := source.readinto(buffer):
+            block = buffer[:size]
+            digest.update(block)
+            output.write(block)
+            previous.write(block)
+            last = block[-1]
+        previous.flush()
+        os.fsync(previous.fileno())
+    if digest.hexdigest() != stamp:
+        raise ValueError("复制期间语料文件发生变化，已取消录入")
+    if last is not None and last != ord("\n"):
+        output.write(b"\n")
+        digest.update(b"\n")
+
+
+def _publish(rows, stamp, *, keep_prefix=False):
+    digest = hashlib.sha256()
+    # 两个候选都完成并核对源文件后，才依次发布上一版与新版。
+    snapshot = staged_path(_previous()) if keep_prefix else nullcontext()
+    with staged_path(ENTRIES) as temp, snapshot as backup:
+        with temp.open("wb") as f:
+            if backup is not None:
+                _copy_prefix(f, backup, stamp, digest)
+            for row in rows:
+                line = _line(row).encode("utf-8")
+                f.write(line)
+                digest.update(line)
             f.flush()
             os.fsync(f.fileno())
-        digest = _stamp(temp)
+        if _stamp(temp) != digest.hexdigest() or (backup is not None and _stamp(backup) != stamp):
+            raise ValueError("语料暂存文件或上一版校验失败，已取消写入")
         if stamp != _stamp():
             raise ValueError("写入期间语料文件发生变化，已取消录入")
-    return digest
+    return digest.hexdigest()
 
 
 def _stamp(path=None):
@@ -169,11 +208,17 @@ def _private_lock():
     return writer_lock(CORPUS_DIR / ".entries.lock")
 
 
-def _nonempty(path):
-    entries = list(iter_entries(path))
-    if not entries:
+def _required_entries(path):
+    found = False
+    for entry in iter_entries(path):
+        found = True
+        yield entry
+    if not found:
         raise ValueError(f"{path} 缺失或没有有效样本，已保留原库")
-    return entries
+
+
+def _nonempty(path):
+    return list(_required_entries(path))
 
 
 def _keywords(entry):
@@ -207,7 +252,7 @@ def _replace_rows(db, rows, stamp):
 
 def _sync(db, stamp, had_data):
     # 空白文件可以初始化新库，已有数据时则保护上次的有效记录。
-    rows = _nonempty(ENTRIES) if had_data or _previous().exists() else load()
+    rows = _required_entries(ENTRIES) if had_data or _previous().exists() else iter_entries(ENTRIES)
     _replace_rows(db, rows, stamp)
     if stamp != _stamp():
         raise ValueError("同步期间语料文件发生变化，请重试")
@@ -233,8 +278,9 @@ def _private_rows():
 
 
 @contextmanager
-def database(path=None, *, rebuild=False, write=False, recover=False, restoring=False):
-    """默认库跟随 JSONL 变更。独立库从空表开始，只在显式导入时读取 JSONL。"""
+def database(path=None, *, rebuild=False, write=False, recover=False, restoring=False, append_only=False):
+    """默认库跟随 JSONL。仅用 _insert 新增时可按 seq 追加，普通写入保留全量发布。"""
+    write = write or append_only
     mirror = ENTRIES.with_name(".entries.sqlite3")
     target = Path(path) if path else mirror
     if path and target.resolve() == mirror.resolve():
@@ -280,18 +326,26 @@ def database(path=None, *, rebuild=False, write=False, recover=False, restoring=
                 row = db.execute("SELECT value FROM corpus_meta WHERE key='source'").fetchone()
                 stamp = _stamp()
                 changed = row != (stamp,)
-                old = list(_rows(db)) if changed or write or rebuild else []
+                old = list(_rows(db)) if changed and not write else []
                 if rebuild or changed:
-                    _sync(db, stamp, bool(old))
-                if write and changed:
-                    # 首次写入时 JSONL 可能比索引更新，必须保留刚刚读取的那一版。
+                    had_data = db.execute("SELECT 1 FROM samples LIMIT 1").fetchone() is not None
+                    _sync(db, stamp, had_data)
+                if append_only:
+                    last = db.execute("SELECT max(seq) FROM samples").fetchone()[0]
+                    if last is None and next(iter_entries(ENTRIES), None) is not None:
+                        raise ValueError("索引为空但语料文件有数据，请先核对并重建索引")
+                elif write:
                     old = list(_rows(db))
                 before = db.total_changes
             yield db
             if not path:
                 if write and db.total_changes != before:
-                    _snapshot(old)
-                    digest = _publish(_rows(db), stamp)
+                    if append_only:
+                        rows = db.execute("SELECT payload FROM samples WHERE seq>? ORDER BY seq", (last or 0,))
+                        digest = _publish((json.loads(p) for (p,) in rows), stamp, keep_prefix=last is not None)
+                    else:
+                        _snapshot(old)
+                        digest = _publish(_rows(db), stamp)
                     db.execute("INSERT OR REPLACE INTO corpus_meta VALUES ('source', ?)", (digest,))
                 elif changed and not write and old and old != list(_rows(db)):
                     _snapshot(old)
@@ -306,8 +360,9 @@ def _rows(db, query=None):
             return
         # 词元来自 tokenize，不把用户的运算符或引号当成 FTS 语法。
         match = " OR ".join(f'"{word}"' for word in terms)
+        # 相同的 rowid 直接由 FTS5 按序返回，避免对所有命中的完整文案再排序。
         cursor = db.execute("""SELECT s.payload FROM sample_fts f JOIN samples s ON s.rowid=f.rowid
-                               WHERE sample_fts MATCH ? ORDER BY s.rowid""", (match,))
+                               WHERE sample_fts MATCH ? ORDER BY f.rowid""", (match,))
     for (payload,) in cursor:
         yield json.loads(payload)
 
@@ -329,7 +384,7 @@ def add_entry(entry, path=None, *, prefix="c"):
             return _add(db, entry, prefix)
     with _private_lock():
         try:
-            with database(write=True) as db:
+            with database(append_only=True) as db:
                 return _add(db, entry, prefix)
         except sqlite3.OperationalError as exc:
             if "no such module: fts5" not in str(exc).lower():
@@ -344,8 +399,7 @@ def add_entry(entry, path=None, *, prefix="c"):
                     number += 1
                 entry = dict(entry, id=f"{prefix}{number:03d}")
             validate_entry(entry, ids)
-            _snapshot(entries)
-            _publish([*entries, entry], stamp)
+            _publish([entry], stamp, keep_prefix=bool(entries))
             return entry["id"], len(entries) + 1
 
 
@@ -400,9 +454,9 @@ def score_entry(entry, q_tokens, query, platform=None, category=None, subject=No
     if subject and not _matches_subject(entry, subject):
         return 0.0
     s = 0.0
-    s += 3.0 * len(q_tokens & tokenize(entry.get("title", "")))
-    s += 2.0 * len(q_tokens & tokenize(_keywords(entry)))
-    s += 1.0 * len(q_tokens & tokenize(entry.get("prompt", "")))
+    s += 3.0 * _overlap(q_tokens, entry.get("title") or "")
+    s += 2.0 * _overlap(q_tokens, _keywords(entry))
+    s += _overlap(q_tokens, entry.get("prompt") or "")
     if not s:
         return 0.0
     if platform and entry.get("platform") == platform:
@@ -426,7 +480,7 @@ def search(entries, query, n=3, platform=None, category=None, subject=None, scen
 def to_fewshot(hits):
     """把命中样本编译成可直接嵌入提示词的范例段。"""
     lines = ["下面是同类任务的已验证范例，只学结构与颗粒度，不要照抄产品与卖点："]
-    for idx, (sc, e) in enumerate(hits, 1):
+    for idx, (_, e) in enumerate(hits, 1):
         lines.append(f"\n【范例 {idx}】{e.get('title', '')}")
         meta = []
         if e.get("platform"):
@@ -457,16 +511,21 @@ def _checked_rows(db):
     return rows
 
 
-def _plan(existing, incoming):
-    by_id = {e["id"]: e for e in existing}
-    new = []
+def _merge(incoming, lookup, insert=None):
+    """预览与执行共用去重规则。执行时逐条写入同一事务，末行冲突也会整体撤销。"""
+    added = skipped = 0
     for row in incoming:
         key = row["id"]
-        if key not in by_id:
-            new.append(row)
-        elif by_id[key] != row:
+        existing = lookup(key)
+        if existing is None:
+            if insert is not None:
+                insert(row)
+            added += 1
+        elif existing != row:
             raise ValueError(f"私库已有同编号的不同内容：{key}，请在来源副本调整编号")
-    return new
+        else:
+            skipped += 1
+    return added, skipped
 
 
 def migrate(args):
@@ -481,16 +540,19 @@ def migrate(args):
             raise ValueError("旧版索引没有可迁移样本")
     else:
         source = args.source or PUBLIC
-        rows = _nonempty(source)
+        rows = _required_entries(source)
     if args.apply:
-        with _private_lock(), database(write=True) as db:
-            new = _plan(_rows(db), rows)
-            for row in new:
-                _insert(db, row)
+        with _private_lock(), database(append_only=True) as db:
+            def lookup(key):
+                hit = db.execute("SELECT payload FROM samples WHERE id=?", (key,)).fetchone()
+                return json.loads(hit[0]) if hit else None
+
+            added, skipped = _merge(rows, lookup, lambda row: _insert(db, row))
     else:
-        new = _plan(_private_rows(), rows)
+        by_id = {e["id"]: e for e in _private_rows()}
+        added, skipped = _merge(rows, by_id.get)
     return dict(source=str(source), target=str(ENTRIES), applied=args.apply,
-                added=len(new), skipped=len(rows) - len(new))
+                added=added, skipped=skipped)
 
 
 def recover(args):
@@ -677,11 +739,12 @@ def execute(args, ap):
     if args.cmd == "import-jsonl":
         if not args.db or not args.source.is_file():
             raise ValueError("请指定独立 --db 和有效的 JSONL 来源")
-        rows = _nonempty(args.source)
+        count = 0
         with database(args.db, write=True) as db:
-            for entry in rows:
+            for entry in _required_entries(args.source):
                 _insert(db, entry)
-        print(f"已导入 {len(rows)} 条")
+                count += 1
+        print(f"已导入 {count} 条")
         return 0
     if args.cmd == "export-jsonl":
         missing = not args.db and not ENTRIES.exists()
@@ -719,12 +782,12 @@ def execute(args, ap):
         return 0
 
     if args.cmd == "list":
-        entries = list(read_corpus(args.db, include_public=True))
-        if not entries:
-            print("语料库为空")
-            return 0
-        for e in entries:
+        found = False
+        for e in read_corpus(args.db, include_public=True):
+            found = True
             print(f"{e.get('id'):8} {e.get('title', '')[:40]:42} {e.get('platform') or '-':12} {e.get('score') or '-'}")
+        if not found:
+            print("语料库为空")
         return 0
 
     if args.cmd in ("search", "fewshot"):
