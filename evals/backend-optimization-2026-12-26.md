@@ -61,7 +61,7 @@ python -B -X utf8 evals/benchmark_backend.py --baseline ../baseline --rounds 7 -
 
 ## 兼容性与边界
 
-- **离线验收**在 Windows 工作区运行 [skill-eval](../.github/workflows/skill-eval.yml) 中的 29 条 Python 检查命令，覆盖 124 个单元测试、34 条离线触发、34 个原子和 7 条机检夹具。重点用例见[队列](test_batch_revision.py)、[语料](test_corpus_private.py)和[存储](test_storage_queue.py)。未运行远端 GitHub Actions 或 Linux 测试，未调用在线 OCR。
+- **离线验收**在 Windows 工作区运行 [skill-eval](../.github/workflows/skill-eval.yml) 中的 29 条 Python 检查命令。修复测试中 Windows 临时目录短名的路径比较后，[GitHub Actions 第 58 次运行](https://github.com/QIUZHI27/Ecom-Prompt-Studio/actions/runs/51955046146) 在 Windows 和 Ubuntu 上各通过 124 个单元测试、34 条离线触发、34 个原子校验和 7 条机检夹具。重点用例见[队列](test_batch_revision.py)、[语料](test_corpus_private.py)和[存储](test_storage_queue.py)。在线 OCR 使用模拟响应。
 - **新旧互读**在同一路径轮流运行旧版、新版和旧版。7 种命令包含一个预期失败的缺图任务，保持文件大小和修改时间的文案改写只触发 1 项刷新。共 8 条尝试，队列版本为 2，SQLite 完整性检查通过。新旧版本交替写入私库 4 次，搜索结果、健康检查和上一版均一致。
 - **检索对照**用固定种子 41752732 比较 6,000 组分词与词元交集，并用 320 条混合语料验证 180 个带过滤条件的查询。175 个有命中，5 个无命中，旧版全量评分与新版索引召回后的顺序和分值一致。
 - **交付物**完整包 93 项、独立技能包 65 项，解压后逐文件比对白名单和源码。完整包在带中文和空格的目录实跑示例，双路首跑完成 2 条，再次续跑 0 条，检索、私有数据隔离、快照和索引检查通过。静态检查未发现新增 Ruff 提示。本机默认规则在相关文件上仍有 30 条既有提示。

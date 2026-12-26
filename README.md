@@ -3,14 +3,16 @@
 <p align="center">给 Codex 和 Claude Code 的电商视觉技能<br>根据商品实拍或描述，生成主图、详情页、SKU 图和视频分镜提示词。</p>
 
 <p align="center">
-  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.4.0/ecom-prompt-sop-v3.4.0.zip"><strong>下载技能包</strong></a> ·
-  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.4.0/Ecom-Prompt-Studio-v3.4.0.zip">完整工具包</a> ·
-  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/tag/v3.4.0">v3.4.0 更新说明</a> ·
-  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.4.0/SHA256SUMS.txt">SHA-256</a> ·
+  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.5.0/ecom-prompt-sop-v3.5.0.zip"><strong>下载技能包</strong></a> ·
+  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.5.0/Ecom-Prompt-Studio-v3.5.0.zip">完整工具包</a> ·
+  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/tag/v3.5.0">v3.5.0 更新说明</a> ·
+  <a href="https://github.com/QIUZHI27/Ecom-Prompt-Studio/releases/download/v3.5.0/SHA256SUMS.txt">SHA-256</a> ·
   <a href="README.en.md">English</a>
 </p>
 
-在对话里写提示词、看图或抄录标签，下载**技能包**即可。要在电脑上检索私有语料、批量复核改稿或恢复旧稿，请下载**完整工具包**，其中已包含技能。
+在对话里写提示词、检查套图或抄录标签，下载**技能包**即可。要在电脑上检索私有语料、并发复核改稿或恢复旧稿，请下载**完整工具包**，其中已包含技能。
+
+**v3.5.0** 支持从主图到详情页沿用同一套用光、色彩和材质设定。制作前，助手会联网查看同类品牌的商品页，参考拍摄手法。调研时不上传你的商品图，商品结构和材质以你提供的资料为准。
 
 ## 从一张商品照开始
 
@@ -43,6 +45,7 @@ npx skills add QIUZHI27/Ecom-Prompt-Studio --all
 | 任务 | 可以这样问 |
 | --- | --- |
 | 单图检查 | 检查这张主图有没有裁掉杯底。逐行抄出标签文字，看不清的地方标待核。 |
+| 套图验收 | 以第 1 张为准，逐张核对杯身的高光、阴影方向和米白色。只列出有偏差的图号和部位。 |
 | 详情页 | 只改杯盖接缝这一屏。没有开盖照，别画内部结构。 |
 | 多款 SKU | 米白两只装、松绿三只装各写一张，再写一张双色各一只的总览。 |
 | 模特与视频 | 保持外套版型和拉链位置，写一段 6 秒竖屏试穿分镜。 |
@@ -52,18 +55,23 @@ npx skills add QIUZHI27/Ecom-Prompt-Studio --all
 
 ## 本地工具
 
-在完整工具包或仓库根目录使用 Python 3.12 运行。第一条命令搜索保温杯的白底图范例，第二条运行示例批次。
+在完整工具包或仓库根目录使用 Python 3.12 运行。先搜索保温杯白底图范例，再并发执行示例清单中的两条离线查询，最后续跑同一批次。
 
 ```bash
 python tools/corpus.py search --query "保温杯 白底" -n 3
-python tools/batch.py run tools/batch.example.jsonl --batch-id demo --results
+python tools/batch.py run tools/batch.example.jsonl --batch-id demo --workers 2 --results
+python tools/batch.py resume --batch-id demo --workers 2
 ```
+
+新建批次首次运行时，`executed` 为 2。输入和规则未变时，续跑应为 0。离线任务默认串行，`--workers` 可设为 1 至 8。在线 OCR 只支持串行。
 
 - **语料检索**　新增范例保存在个人数据目录。默认查询同时检索公共样例，旧 JSONL 可先用 `python tools/corpus.py migrate` 预览。
 - **保真评分卡**　用 SHA-256 将复核记录绑定到具体图片。
-- **批量任务**　按批次隔离，改稿自动重验。用 `python tools/batch.py resume --batch-id demo` 续跑，查看 `verdicts` 确认验收结论。
+- **批量任务**　改稿后只复核受影响的任务。用 `python tools/batch.py status --batch-id demo --results` 查看 `verdicts` 和每次尝试的记录。
 - **场景规则**　组装、校验和图片检查共用场景规则。例如，亚马逊辅图可以保留浅木桌面，首图仍按白底要求检查。
 - **图片检查**　命令行默认离线。只有本次明确指定 `--allow-ocr` 并配置密钥后，才会向在线服务发送图片。跳过的文字检查仍需人工核对。
 - **文件归档**　多份文件换版中断后，用 `python tools/archive_revision.py "款目录" --pending` 查找未完成版本，再预览继续或回退的影响。
 
-[命令手册](tools/README.md) · [评测方法](evals/README.md) · [更新记录](CHANGELOG.md) · [MIT 许可](LICENSE)
+从 v3.4.0 升级时，队列和私有语料可沿用。使用旧品牌锁 JSON 的用户，请按[命令手册](tools/README.md#核对主图与详情图的品牌锁)补齐 6 个新字段。
+
+[命令手册](tools/README.md) · [性能实测](https://github.com/QIUZHI27/Ecom-Prompt-Studio/blob/v3.5.0/evals/backend-optimization-2026-12-26.md) · [评测方法](evals/README.md) · [更新记录](CHANGELOG.md) · [MIT 许可](LICENSE)

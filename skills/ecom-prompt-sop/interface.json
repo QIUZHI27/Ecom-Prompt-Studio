@@ -1,10 +1,10 @@
 {
   "schema": "ecom-prompt-studio/skill-interface@1",
   "name": "ecom-prompt-sop",
-  "version": "1.2.0",
-  "toolkit_version": "3.4.0",
-  "updated_at": "2026-12-21",
-  "note": "先按 SKILL.md 选路径，索引提供篇目信息。单独安装可运行 scripts/read_sop.py，tools/ 命令仅在完整仓库根目录运行。",
+  "version": "1.3.0",
+  "toolkit_version": "3.5.0",
+  "updated_at": "2026-12-26",
+  "note": "先按 SKILL.md 选路径，索引提供篇目信息。单独安装可运行 scripts/read_sop.py，tools/ 命令在完整工具包或仓库根目录运行。",
   "intent": {
     "job_to_be_done": "仅看图、验收单图或套图、识别文字时直接回答。提示词任务按原子或导演流程逐张、逐屏或逐镜交付。",
     "target_users": [
@@ -95,9 +95,14 @@
       "when": "按标题、标签和正文检索已验证的范例"
     },
     {
-      "command": "python tools/batch.py run <清单> [--batch-id <批次>] [--db <队列>] [--results]",
-      "returns": "counts 表示执行状态，verdicts 表示验收结论。needs_review 仍需人工复核",
-      "when": "分批执行离线工具。相同输入复用结果，改稿后重验。多批次恢复时显式指定批次"
+      "command": "python tools/batch.py run <清单> [--batch-id <批次>] [--db <队列>] [--workers <并发数>] [--limit <尝试次数>] [--results]",
+      "returns": "executed 表示本次尝试次数，counts 表示执行状态，verdicts 表示验收结论。needs_review 仍需人工复核",
+      "when": "分批执行离线工具。默认串行，独立任务可用 1 至 8 个工作线程。相同输入复用结果，改稿后重验"
+    },
+    {
+      "command": "python tools/batch.py resume --batch-id <批次> [--db <队列>] [--workers <并发数>] [--results]",
+      "returns": "按原批次续跑，已完成且内容未变的任务不会重复执行。明细按入队顺序展示",
+      "when": "继续未完成的离线批次。使用原队列和批次名，在线 OCR 仅支持串行且须重新授权"
     },
     {
       "command": "python tools/archive_revision.py <交付目录> --pending",

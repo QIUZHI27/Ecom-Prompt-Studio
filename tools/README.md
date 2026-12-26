@@ -1,4 +1,4 @@
-# 命令行工具
+# 命令行工具 · v3.5.0
 
 在源码或完整工具包根目录使用 Python 3.12。图片像素检查需要 Pillow。只用 Codex 看图或读字时，无需运行这些命令。
 
@@ -49,7 +49,7 @@ python tools/batch.py status --batch-id demo --results
 python tools/batch.py resume --batch-id demo
 ```
 
-大量互相独立的离线任务可以并发执行。当前源码支持 `--workers`，已发布的 v3.4.0 包省略该参数即可。
+从 v3.5.0 起，互相独立的离线任务可以并发执行。以下示例用 4 个工作线程处理 `tasks.jsonl`，首轮最多尝试 40 次，再续跑该批次的剩余任务。
 
 ```bash
 python tools/batch.py run tasks.jsonl --batch-id cups --workers 4 --limit 40
